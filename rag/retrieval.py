@@ -13,13 +13,14 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from ollama import Client
 
 from .documents import Source, is_chrome_label, normalized_label, passage_is_heading
-from .hierarchy import Hierarchy, HierarchyNode, references
-from .query import QueryPlan, STOP_WORDS, contains_phrase, lexical, surface_plan
+from .hierarchy import Hierarchy, HierarchyNode, identifier, references
+from .query import EXACT_IDENTIFIER, QueryPlan, STOP_WORDS, compound_question, contains_phrase, lexical, surface_plan
 
 OLLAMA_URL = "http://127.0.0.1:11434"
 EMBED_BATCH_SIZE = 32
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 FAMILY_WINDOW = 1250
+SCOPE_UNIT = r"(?:dieu(?!\s+kien\b)|khoan|diem(?!\s+(?:so|chinh|noi bat)\b)|tieu muc|muc|chuong|section)"
 
 
 def fold(text: str) -> str:
@@ -31,10 +32,16 @@ def fold(text: str) -> str:
 
 def requests_full_scope(question: str) -> bool:
     return bool(re.search(
-        r"\b(?:trinh bay|liet ke|trich|neu|cho biet)\s+(?:toan van|"
-        r"(?:day du|tat ca|toan bo|tung)\s+(?:cac\s+)?(?:dieu|khoan|diem)|"
-        r"(?:cac\s+)?(?:dieu|khoan|diem)\s+day du)\b|"
-        r"\b(?:list|show|provide|quote)\s+(?:all|every)\s+(?:the\s+)?(?:articles?|clauses?|sections?|points?)\b",
+        r"\b(?:trinh bay|liet ke|trich|chep|neu|cho biet|cho xem|xem|doc|hien thi)\s+(?:toan van|"
+        rf"(?:day du|tat ca|toan bo)\s+(?:noi dung(?=$|[.?!;]|\s+(?:cua|trong)\b)|"
+        rf"(?:noi dung\s+)?(?:(?:cac|tung|moi)\s+)?{SCOPE_UNIT})|"
+        rf"noi dung\s+(?:(?:day du|toan bo)|(?:cua\s+)?(?:tung|moi)\s+{SCOPE_UNIT})|"
+        rf"(?:tung|moi)\s+{SCOPE_UNIT}|"
+        rf"(?:cac\s+)?{SCOPE_UNIT}\s+day du)\b|"
+        r"\b(?:list|show|provide|quote|reproduce|display)\s+(?:"
+        r"(?:all|every)\s+(?:the\s+)?(?:articles?|clauses?|sections?|chapters?|points?)|"
+        r"(?:the\s+)?(?:full|complete|entire)\s+(?:text|contents?|articles?|sections?|chapters?)|"
+        r"(?:the\s+)?(?:article|section|chapter)\s+(?:\d+(?:\.\d+)*[a-z]?|[^.!?]+?)\s+in full)\b",
         fold(question),
     ))
 
@@ -112,7 +119,7 @@ def build_chunks(sources: list[Source], settings: IndexSettings, boundaries=None
         groups = groupby(
             tagged, lambda row: (
                 row[0], row[1].heading_path, row[1].page_number, row[1].chapter,
-                row[1].section, row[1].article, row[1].clause, row[1].point
+                row[1].section, row[1].article, row[1].clause, row[1].point, row[1].kind == "code"
             )
         )
         for key, rows in groups:
@@ -128,13 +135,14 @@ def build_chunks(sources: list[Source], settings: IndexSettings, boundaries=None
                     blocks.append(passage)
             if not blocks:
                 continue
-            _, heading, page, chapter, section, article, clause, point = key
+            _, heading, page, chapter, section, article, clause, point, code = key
             entire = "\n".join(block.text for block in blocks)
             locations = blocks[0].source_location
             if blocks[-1].source_location != locations:
                 locations = f"{locations} – {blocks[-1].source_location}"
             header = "\n".join(heading)[-500:]
-            for part in split_parent.split_text(entire):
+            parts = [entire] if code and len(entire) <= parent_size else split_parent.split_text(entire)
+            for part in parts:
                 content = f"{header}\n{part}" if header and not part.startswith(header) else part
                 if header and part.startswith(heading[-1]):
                     # Keep the parent headings without repeating the immediate heading.
@@ -287,12 +295,19 @@ class SearchTrace:
     stages: dict[str, list[SearchHit]] = field(default_factory=dict)
     plan: QueryPlan | None = None
     focus_anchor: str = ""
+    need_rankings: dict[str, list[str]] = field(default_factory=dict)
+    need_anchors: dict[str, str] = field(default_factory=dict)
+    need_sources: dict[str, list[str]] = field(default_factory=dict)
+    need_headings: dict[str, str] = field(default_factory=dict)
+    primary_ranking: list[str] = field(default_factory=list)
+    section_passages: int = 0
 
 
 class HybridIndex:
     def __init__(self, sources: list[Source], settings: IndexSettings, client: Client, progress=None):
         self.settings = settings
         self.signature = self.fingerprint(sources, settings)
+        self.sources = {source.document_id: source for source in sources}
         boundaries = semantic_boundaries(sources, client, settings.embedding_model)
         self.rejections: list[Rejection] = []
         parents, children = build_chunks(sources, settings, boundaries, self.rejections)
@@ -374,25 +389,26 @@ class HybridIndex:
         return SearchHit(evidence, expansion=expansion, members=tuple(self.children_by_id[key] for key in child_ids))
 
     def _exact_search(self, query: str, filters: SearchFilters, limit: int, supplementary: bool) -> SearchTrace | None:
-        requested = references(query)
+        requested = [(ref.label, ref.levels[-1][0], self.hierarchy.lookup(ref)) for ref in references(query)]
+        if not requested:
+            requested = [(label, nodes[0].kind, nodes) for label, nodes in self.hierarchy.named_scopes(query).items()]
         if not requested:
             return None
-        trace = SearchTrace([query], exact_references=[reference.label for reference in requested])
+        trace = SearchTrace([query], exact_references=[label for label, _, _ in requested])
         allowed = {key for key, chunk in self.parents.items() if filters.accepts(chunk)}
         groups = []
         basic = normalized_label(query)
         full_scope = requests_full_scope(query)
         overview = bool(re.search(r"noi dung gi|quy dinh gi|noi ve|tom tat|quy dinh the nao|what (?:does|is)|summar", basic))
-        for reference in requested:
+        for label, kind, nodes in requested:
             windows = [
-                window for node in self.hierarchy.lookup(reference)
-                for window in self._pack_family(node, allowed, f"exact · {reference.label} · {node.kind}")
+                window for node in nodes
+                for window in self._pack_family(node, allowed, f"exact · {label} · {node.kind}")
             ]
             if not windows:
-                trace.missing_references.append(reference.label)
+                trace.missing_references.append(label)
                 continue
-            key = reference.levels[-1][0]
-            if not full_scope and (not overview or key in {"chapter", "section", "subsection"}):
+            if not full_scope and (not overview or kind in {"chapter", "section", "subsection"}):
                 terms = set(tokens(query))
                 windows.sort(key=lambda hit: -len(terms & set(tokens(hit.chunk.body))))
             # Give each explicitly named scope a slot before adding its related clauses.
@@ -416,8 +432,82 @@ class HybridIndex:
         trace.hits = trace.hits[:cap]
         return trace
 
+    def full_section(self, question: str, filters: SearchFilters) -> SearchTrace | None:
+        """Read the original ordered passages below each exact heading in scope."""
+        requested = references(question)
+        if any(reference.levels[-1][0] == "point" for reference in requested):
+            return None
+        targets = {reference.label: self.hierarchy.lookup(reference) for reference in requested}
+        normalized = normalized_label(question)
+        if not targets:
+            targets = self.hierarchy.named_scopes(question)
+        if not targets:
+            return None
+
+        trace = SearchTrace([question], exact_references=list(targets))
+        selected = {}
+        document_codes = set(re.findall(r"\b\d+/\d{4}/[\w-]+", normalized))
+        for label, nodes in targets.items():
+            matching = []
+            for node in nodes:
+                parent = self.parents[node.evidence_ids[0]]
+                if filters.document_ids and parent.document_id not in filters.document_ids:
+                    continue
+                source = self.sources[parent.document_id]
+                codes = set(re.findall(r"\b\d+/\d{4}/[\w-]+", normalized_label(source.document_name)))
+                if codes and document_codes and not document_codes.intersection(codes):
+                    continue
+                passages = {
+                    (source.document_id, position): passage for position, passage in enumerate(source.passages)
+                    if passage.heading_path[:len(node.heading_path)] == node.heading_path
+                    and (node.kind != "clause" or identifier(passage.clause or "") == node.number)
+                }
+                if passages and all(
+                    (not filters.chapter or identifier(p.chapter or "") == identifier(filters.chapter))
+                    and (not filters.article or identifier(p.article or "") == identifier(filters.article))
+                    for p in passages.values()
+                ):
+                    matching.append(passages)
+            if len(matching) != 1:
+                trace.missing_references.append(f"{label} (nhiều phạm vi phù hợp)" if matching else label)
+                continue
+            selected.update(matching[0])
+
+        trace.section_passages = len(selected)
+        for (document_id, *_), rows in groupby(
+            sorted(selected.items()),
+            key=lambda row: (row[0][0], row[1].heading_path, row[1].clause, row[1].page_number),
+        ):
+            source = self.sources[document_id]
+            members = tuple(
+                EvidenceChunk(document_id, source.document_name, stable_id(f"section:{document_id}:{position}"),
+                              None, p.heading_path, p.chapter, p.section, p.article, p.clause, p.point,
+                              p.page_number, p.source_location, stable_id(p.text), p.text, source.url, body=p.text)
+                for (_, position), p in rows
+            )
+            first, last = members[0], members[-1]
+            body = "\n".join(member.text for member in members)
+            location = first.source_location if len(members) == 1 else f"{first.source_location} – {last.source_location}"
+            chunk = replace(first, chunk_id=stable_id("section-window:" + first.chunk_id),
+                            text=body, body=body, content_hash=stable_id(body), source_location=location,
+                            point=first.point if all(member.point == first.point for member in members) else None)
+            trace.hits.append(SearchHit(chunk, expansion="exact section", members=members, required=True))
+        return trace
+
     def scope_for(self, hit: SearchHit) -> HierarchyNode | None:
         return self.hierarchy.scope(hit.chunk.chunk_id, {"clause", "article", "section", "subsection", "heading"})
+
+    def adjacent_scope_windows(self, hits: list[SearchHit], filters: SearchFilters) -> list[SearchHit]:
+        """Read a bounded set of related rules from the leading matched scopes."""
+        allowed = {key for key, parent in self.parents.items() if filters.accepts(parent)}
+        scopes = {}
+        for hit in hits[:3]:
+            node = next((node for node in self.hierarchy.ancestors(hit.chunk.parent_id)
+                         if node.kind in {"article", "section", "subsection"}), None)
+            if node:
+                scopes[node.node_id] = node
+        return [window for node in scopes.values()
+                for window in self._pack_family(node, allowed, f"related · {node.label}")[:6]]
 
     def scope_lead(self, hit: SearchHit) -> str:
         node = self.scope_for(hit)
@@ -458,12 +548,15 @@ class HybridIndex:
             trace.focus_anchor = " ".join(phrase)
         important = {token for token in query_tokens if token not in STOP_WORDS and token not in actor_tokens}
         best_rrf = max((item.fused for item in trace.candidates), default=0) or 1.0
+        identifiers = {item.casefold() for item in EXACT_IDENTIFIER.findall(query)}
         for hit, text_tokens in zip(trace.candidates, scope_tokens):
             overlap = len(important.intersection(text_tokens)) / max(1, len(important))
             topic = bool(trace.focus_anchor and contains_phrase(text_tokens, trace.focus_anchor))
             audience = any(contains_phrase(text_tokens, actor) for actor in plan.actors)
             action = sum(contains_phrase(text_tokens, part) for part in plan.actions)
-            hit.focus_score = hit.fused / best_rrf + 0.40 * overlap + 0.50 * topic + 0.14 * audience + 0.08 * action
+            exact = identifiers.intersection(item.casefold() for item in EXACT_IDENTIFIER.findall(hit.chunk.text))
+            hit.focus_score = (hit.fused / best_rrf + 0.40 * overlap + 0.50 * topic + 0.14 * audience
+                               + 0.08 * action + 0.35 * bool(exact))
         trace.hits = sorted(trace.candidates, key=lambda hit: -hit.focus_score)
         trace.stages["focus"] = list(trace.hits)
 
@@ -473,16 +566,24 @@ class HybridIndex:
         allowed = {key for key, chunk in self.parents.items() if filters.accepts(chunk)}
         chosen = []
         selected = set()
+        considered = set()
+        selected_sources = {}
         scope_cache: dict[str, list[SearchHit]] = {}
         plan = trace.plan or QueryPlan()
         use_anchor = (
             focused and trace.focus_anchor
+            and not (plan.needs or len(plan.outputs) > 1)
+            and not compound_question(trace.queries[0] if trace.queries else "")
             and all(contains_phrase(subquery, trace.focus_anchor) for subquery in plan.subqueries)
         )
         has_anchor = any(contains_phrase(self.scope_text(hit), trace.focus_anchor)
                          and hit.scope != "conflict" for hit in trace.hits[:limit])
-        for hit in trace.hits:
+
+        def add(hit: SearchHit, topic_node: HierarchyNode | None = None) -> bool:
             candidate = hit.chunk
+            if candidate.chunk_id in considered:
+                return False
+            considered.add(candidate.chunk_id)
             if focused and hit.scope == "conflict":
                 reason = "incompatible-scope"
             elif use_anchor and has_anchor and not contains_phrase(self.scope_text(hit), trace.focus_anchor):
@@ -495,20 +596,55 @@ class HybridIndex:
                 reason = ""
             if reason:
                 trace.rejections.append(Rejection(candidate.chunk_id, candidate.source_location, reason))
-                continue
+                return False
             node = self.scope_for(hit)
             item = hit
+            if topic_node and candidate.chunk_id in topic_node.evidence_ids:
+                batch = []
+                length = 0
+                for key in topic_node.evidence_ids:
+                    if key not in allowed or selected.intersection(self.parents[key].child_ids):
+                        continue
+                    parent = self.parents[key]
+                    if length + len(parent.body) > 1800:
+                        break
+                    batch.append(parent)
+                    length += len(parent.body) + 1
+                if len(batch) > 1:
+                    item = self._bundle(topic_node, batch, f"heading · {topic_node.label}")
+                    item.chunk = replace(item.chunk, clause=None, point=None, parent_id=topic_node.node_id)
+                    selected_sources.update((parent.chunk_id, item.chunk.chunk_id) for parent in batch)
             # Expand only the matched clause or section. Do not pull an
             # adjacent clause with a different audience just to fill Top-K.
-            if node and len(node.evidence_ids) > 1 and node.kind in {"clause", "section", "subsection"}:
+            if item is hit and node and len(node.evidence_ids) > 1 and node.kind in {"clause", "section", "subsection"}:
                 if node.node_id not in scope_cache:
                     scope_cache[node.node_id] = self._pack_family(node, allowed, f"semantic parent · {node.label}")
                 candidates = scope_cache[node.node_id]
                 if packed := next((window for window in candidates
-                                   if set(window.chunk.child_ids).intersection(candidate.child_ids)), None):
+                                   if not selected.intersection(window.chunk.child_ids)
+                                   and set(window.chunk.child_ids).intersection(candidate.child_ids)), None):
                     item = replace(hit, chunk=packed.chunk, expansion=packed.expansion, members=packed.members)
             selected.update(item.chunk.child_ids)
             chosen.append(item)
+            selected_sources[candidate.chunk_id] = item.chunk.chunk_id
+            return True
+
+        hits_by_id = {hit.chunk.chunk_id: hit for hit in trace.hits}
+        if limit > len(trace.need_rankings):
+            for chunk_id in trace.primary_ranking:
+                if chunk_id in hits_by_id and add(hits_by_id[chunk_id]):
+                    break
+        for need, ranking in trace.need_rankings.items():
+            if len(chosen) >= limit:
+                break
+            topic_node = self.hierarchy.nodes.get(trace.need_headings.get(need))
+            for chunk_id in ranking:
+                if chunk_id in hits_by_id and add(hits_by_id[chunk_id], topic_node):
+                    break
+        for hit in trace.hits:
+            add(hit)
+        trace.need_sources = {need: [selected_sources[key] for key in ranking if key in selected_sources]
+                              for need, ranking in trace.need_rankings.items()}
         trace.hits = chosen
         return trace
 
@@ -518,9 +654,10 @@ class HybridIndex:
         mode: str | None = None, plan: QueryPlan | None = None, defer_context: bool = False,
         focused: bool = True,
     ) -> SearchTrace:
-        exact = self._exact_search(query, filters, limit, supplementary)
-        if exact is not None:
-            return exact
+        if not plan or not (plan.needs and len(plan.outputs) > 1):
+            exact = self._exact_search(query, filters, limit, supplementary)
+            if exact is not None:
+                return exact
         allowed = {i for i, child in enumerate(self.children) if filters.accepts(child)}
         if not allowed:
             return SearchTrace([query])
@@ -528,7 +665,11 @@ class HybridIndex:
         if mode not in {"dense", "bm25", "hybrid"} or not 1 <= candidate_k <= 100:
             raise ValueError("Chế độ retrieval hoặc số lượng ứng viên không hợp lệ.")
         plan = plan or surface_plan(query, decompose(query)[1:] if hybrid else ())
-        queries = list(dict.fromkeys([query, *plan.subqueries, *(plan.expansions if supplementary else ())]))[:6]
+        need_queries = tuple(need.question for need in plan.needs) or plan.subqueries
+        include_original = not plan.needs or len(plan.outputs) > 1 or len(plan.subqueries) > 1
+        queries = list(dict.fromkeys((
+            *((query,) if include_original else ()), *need_queries, *(plan.expansions if supplementary else ()),
+        )))[:6]
         vectors = (
             normalized_matrix(client.embed(self.settings.embedding_model, queries, truncate=False).embeddings)
             if mode != "bm25" else None
@@ -538,7 +679,28 @@ class HybridIndex:
         grouped: dict[str, SearchHit] = {}
         rejected: dict[str, Rejection] = {}
         ranks: dict[str, list[SearchHit]] = defaultdict(list)
+        need_hits: dict[str, list[SearchHit]] = {}
+        need_anchors = {}
+        need_headings = {}
+        primary_hits = []
         for turn, question in enumerate(queries):
+            is_primary = question == query and bool(plan.needs and (plan.given_facts or plan.numbers))
+            bucket: dict[str, SearchHit] | None = {} if is_primary or question in need_queries and question != query else None
+            exact_parent_ids = set()
+            if bucket is not None and not is_primary:
+                nodes = [node for reference in references(question) for node in self.hierarchy.lookup(reference)]
+                nodes = nodes or self.hierarchy.lookup_topic(question)
+                nodes = [node for node in nodes if any(filters.accepts(self.parents[key]) for key in node.evidence_ids)]
+                if len(nodes) == 1:
+                    need_headings[question] = nodes[0].node_id
+                for node in nodes:
+                    for parent_id in node.evidence_ids[:4]:
+                        parent = self.parents[parent_id]
+                        if filters.accepts(parent):
+                            exact_parent_ids.add(parent_id)
+                            first_child = self.children_by_id[parent.child_ids[0]]
+                            grouped.setdefault(parent_id, SearchHit(parent, fused=1 / 61, members=(first_child,)))
+                            bucket[parent_id] = SearchHit(parent, fused=1 / 61, sparse=1.0, members=(first_child,))
             dense = []
             if vectors is not None:
                 scores = self.vectors @ vectors[turn]
@@ -561,29 +723,53 @@ class HybridIndex:
                     previous = getattr(hit, rank_type)
                     setattr(hit, rank_type, raw_score if previous is None else max(previous, raw_score))
                     rank = len(seen_parents)
-                    hit.fused += (1.0 if turn == 0 else 0.55) / (60 + rank)
+                    hit.fused += (1.0 if plan.needs or turn == 0 else 0.55) / (60 + rank)
+                    if bucket is not None:
+                        local = bucket.setdefault(parent_id, SearchHit(candidate, members=(self.children[index],)))
+                        setattr(local, rank_type, raw_score)
+                        local.fused += 1 / (60 + rank)
                     if turn == 0:
                         attr = "dense_rank" if rank_type == "dense" else "sparse_rank"
                         setattr(hit, attr, rank)
                         ranks["vector" if rank_type == "dense" else "bm25"].append(replace(hit))
                     if rank >= candidate_k:
                         break
+            if bucket is not None:
+                candidates = sorted((hit for hit in bucket.values() if hit.sparse is not None or (hit.dense or 0) > 0),
+                                    key=lambda hit: -hit.fused)
+                local_trace = SearchTrace([question], candidates.copy(), candidates=candidates)
+                if focused and mode == "hybrid":
+                    self._focus(question, local_trace)
+                if is_primary:
+                    primary_hits = local_trace.hits[:3]
+                else:
+                    need_hits[question] = sorted(local_trace.hits, key=lambda hit: hit.chunk.chunk_id not in exact_parent_ids)
+                    need_anchors[question] = local_trace.focus_anchor
         ordered = sorted(grouped.values(), key=lambda hit: -hit.fused)
-        unique_text = set()
+        unique_text = {}
         unique = []
         for hit in ordered:
             digest = hit.chunk.content_hash
             if digest not in unique_text:
-                unique_text.add(digest)
+                unique_text[digest] = hit.chunk.chunk_id
                 unique.append(hit)
             else:
                 rejected[hit.chunk.chunk_id] = Rejection(
                     hit.chunk.chunk_id, hit.chunk.source_location, "duplicate-content"
                 )
-        shortlist = unique[:candidate_k]
+        need_rankings = {need: list(dict.fromkeys(unique_text[hit.chunk.content_hash] for hit in hits))
+                         for need, hits in need_hits.items()}
+        primary_ranking = list(dict.fromkeys(unique_text[hit.chunk.content_hash] for hit in primary_hits))
+        reserved = dict.fromkeys(ranking[position] for position in range(3)
+                                 for ranking in need_rankings.values() if position < len(ranking))
+        candidate_ids = list(dict.fromkeys((*primary_ranking, *reserved,
+                                          *(hit.chunk.chunk_id for hit in unique))))[:candidate_k]
+        shortlist = sorted((grouped[key] for key in candidate_ids), key=lambda hit: -hit.fused)
         stages = {**ranks, "rrf": list(shortlist)}
         trace = SearchTrace(queries, list(shortlist), rejections=list(rejected.values()),
-                            candidates=shortlist, stages=stages, plan=plan)
-        if focused and mode == "hybrid":
+                            candidates=shortlist, stages=stages, plan=plan,
+                            need_rankings=need_rankings, need_anchors=need_anchors, need_headings=need_headings,
+                            primary_ranking=primary_ranking)
+        if focused and mode == "hybrid" and not plan.needs:
             self._focus(query, trace)
         return trace if defer_context else self.assemble(trace, filters, limit, focused=focused and mode == "hybrid")

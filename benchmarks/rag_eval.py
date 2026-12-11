@@ -20,6 +20,7 @@ from rag.calculator import CLOCK_OFFSET
 
 from .benchmark_cases import normalize
 from .rag_eval_cases import EVAL_CASES, evaluation_documents
+from . import general_cases
 
 
 MODELS = ("llama3.1:latest", "qwen3:8b")
@@ -43,7 +44,7 @@ def answer_score(case, text, status, citations):
     relevant_citations = [source in reference and literal for source, literal in citations]
     citation_accuracy = mean(relevant_citations) if relevant_citations else None
     supports_answer = not reference or bool(citations) and all(relevant_citations)
-    extractive_request = case.category == "citation" or bool(re.search(
+    extractive_request = case.category in {"citation", "extraction"} or bool(re.search(
         r"\b(?:trich nguyen van|trich toan van|quote verbatim|quote the full text)\b", normalize(case.question),
     ))
     permitted_form = status not in FALLBACK_STATUSES or extractive_request
@@ -152,11 +153,22 @@ def run(args):
     generation, ingestion, reranking, retrieval = pipeline_modules(args.pipeline_dir)
 
     client = Client(host=retrieval.OLLAMA_URL, timeout=150)
-    documents = [ingestion.source_from_text(name, body, document_id=key) for key, name, body in evaluation_documents()]
-    matching = [case for case in EVAL_CASES if args.split in {"all", case.split}]
+    general = getattr(args, "suite", "legacy") == "general"
+    cases_available = ([case for case in EVAL_CASES if case.split == "dev"] + general_cases.CASES
+                       if general else EVAL_CASES)
+    matching = [case for case in cases_available if args.split in {"all", case.split}]
     if args.profile == "answer":
         matching.sort(key=lambda case: case.split != "heldout")
     cases = matching[::args.stride][:args.limit]
+    def corpus_key(case):
+        return case.split if general else "legacy"
+
+    corpora = {}
+    for key in dict.fromkeys(map(corpus_key, cases)):
+        corpus = ((doc_id, name, body) for doc_id, (name, body) in general_cases.DOCUMENTS.items()) if (
+            key == "heldout"
+        ) else evaluation_documents()
+        corpora[key] = [ingestion.source_from_text(name, body, document_id=doc_id) for doc_id, name, body in corpus]
     modes = args.mode or (["dense", "bm25", "hybrid"] if args.profile == "retrieval" else ["full"])
     embeddings = args.embedding or ([EMBEDDINGS[0]] if args.profile == "answer" else list(EMBEDDINGS))
     variants = [(embedding, mode) for embedding in embeddings for mode in modes
@@ -173,9 +185,11 @@ def run(args):
     with args.output.open("a", encoding="utf-8") as log:
         for embedding, mode in variants:
             index_time = perf_counter()
-            if embedding not in indexes:
-                indexes[embedding] = retrieval.HybridIndex(documents, retrieval.IndexSettings(embedding_model=embedding), client)
-            index = indexes[embedding]
+            for key, documents in corpora.items():
+                if (embedding, key) not in indexes:
+                    indexes[embedding, key] = retrieval.HybridIndex(
+                        documents, retrieval.IndexSettings(embedding_model=embedding), client,
+                    )
             index_time = perf_counter() - index_time
             rows = []
             settings = generation.GenerationSettings(
@@ -193,10 +207,12 @@ def run(args):
                         rows.append(completed[identity])
                         continue
                     row = {"case": case.id, "split": case.split, "domain": case.domain, "category": case.category,
+                           "suite": "general" if general else "legacy",
                            "question": case.question, "evidence": case.evidence, "expected": case.answers,
                            "revision": args.revision, "embedding": embedding, "mode": mode, "model": args.model}
                     start = perf_counter()
                     try:
+                        index = indexes[embedding, corpus_key(case)]
                         if args.profile == "retrieval":
                             trace, _ = generation.retrieve(client, settings, index, case.question, retrieval.SearchFilters())
                             ranking = [hit.chunk.document_id for hit in trace.hits]
@@ -231,6 +247,8 @@ def run(args):
                 "peak_mib": {key: round(value, 1) for key, value in resources.peak.items()},
                 "all": average(rows),
                 **{split: average([row for row in rows if row["split"] == split]) for split in ("dev", "heldout")},
+                **{f"by_{axis}": {key: average([row for row in rows if row[axis] == key])
+                                 for key in sorted({row[axis] for row in rows})} for axis in ("domain", "category")},
             }
             args.output.with_suffix(".summary.json").write_text(
                 json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8",
@@ -239,6 +257,7 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suite", choices=["legacy", "general"], default="legacy")
     parser.add_argument("--profile", choices=["retrieval", "answer"], required=True)
     parser.add_argument("--split", choices=["all", "dev", "heldout"], default="all")
     parser.add_argument("--model", choices=MODELS, default=MODELS[0])

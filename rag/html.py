@@ -93,15 +93,15 @@ def _outline_headings(soup: BeautifulSoup) -> set[str]:
 def _emit_blocks(root: Tag, removed: Counter) -> list[Block]:
     blocks = []
 
-    def add(text: str, anchor: str | None, level: int | None = None):
-        text = _short_text(text)
-        if not text:
+    def add(text: str, anchor: str | None, level: int | None = None, *, kind="text"):
+        text = text.strip("\r\n") if kind == "code" else _short_text(text)
+        if not text.strip():
             return
-        if is_chrome_label(text):
+        if kind != "code" and is_chrome_label(text):
             removed["standalone-interface-label"] += 1
             return
         place = f"HTML #{anchor}, khối {len(blocks) + 1}" if anchor else f"HTML khối {len(blocks) + 1}"
-        blocks.append(Block(text, place, level=level))
+        blocks.append(Block(text, place, level=level, kind=kind))
 
     def walk(tag: Tag, inherited: str | None = None, marker: str = ""):
         anchor = tag.get("id") or inherited
@@ -109,7 +109,7 @@ def _emit_blocks(root: Tag, removed: Counter) -> list[Block]:
             add(tag.get_text(" ", strip=True), anchor, int(tag.name[1]))
             return
         if tag.name == "pre":
-            add(tag.get_text(), anchor, 0)
+            add(tag.get_text(), anchor, 0, kind="code")
             return
         if tag.name == "table":
             if caption := tag.find("caption", recursive=False):
@@ -120,7 +120,7 @@ def _emit_blocks(root: Tag, removed: Counter) -> list[Block]:
                 cells = row.find_all(["th", "td"], recursive=False)
                 if cells:
                     add(" | ".join(_short_text(cell.get_text(" ", strip=True)) for cell in cells),
-                        row.get("id") or anchor, 0)
+                        row.get("id") or anchor, 0, kind="table")
             return
         if tag.name in {"ol", "ul"}:
             start = tag.get("start", 1)
@@ -134,7 +134,7 @@ def _emit_blocks(root: Tag, removed: Counter) -> list[Block]:
                 override = item.get("value")
                 if override and str(override).lstrip("-").isdigit():
                     number = int(override)
-                walk(item, anchor, format_marker(number) if tag.name == "ol" else "")
+                walk(item, anchor, format_marker(number) if tag.name == "ol" else "- ")
                 number += 1
             return
         current: list[str] = []
@@ -146,7 +146,7 @@ def _emit_blocks(root: Tag, removed: Counter) -> list[Block]:
                 if text:
                     if marker and not re.match(r"^(?:\d+[.)]|[a-zđ]\))\s", text, re.I):
                         text = marker + text
-                    add(text, anchor)
+                    add(text, anchor, kind="list" if marker or tag.name == "li" else "text")
                     marker = ""
                 current.clear()
 

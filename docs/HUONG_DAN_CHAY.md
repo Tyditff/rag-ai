@@ -2,9 +2,16 @@
 
 Hướng dẫn này dùng Windows PowerShell. Cài Python 3.11 trở lên và [Ollama](https://ollama.com/download) trước khi chạy.
 
-## 1. Vào thư mục dự án
+## 1. Clone dự án
 
-Mở PowerShell tại thư mục `rag-ai` vừa clone. Chạy `Get-Item .\rag\app.py, .\requirements.txt` để xác nhận đang ở gốc repo.
+Mở PowerShell tại thư mục muốn lưu dự án, rồi clone repo [Tyditff/rag-ai](https://github.com/Tyditff/rag-ai).
+
+```powershell
+git clone https://github.com/Tyditff/rag-ai.git
+Set-Location .\rag-ai
+```
+
+Nếu đã clone, mở PowerShell tại gốc thư mục `rag-ai`. Chạy `Get-Item .\rag\app.py, .\requirements.txt` để kiểm tra đang ở đúng thư mục.
 
 ## 2. Chuẩn bị Python và model
 

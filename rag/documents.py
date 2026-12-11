@@ -11,7 +11,7 @@ import zipfile
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Literal
 
 MAX_TEXT = 750_000
 MAX_FILE = 16 * 1024 * 1024
@@ -39,7 +39,7 @@ def heading_info(text: str, explicit: bool = False) -> tuple[str, str] | None:
     if match := LEGAL_HEADING.match(text):
         kind = match[1].casefold()
         return KINDS.get(kind, kind), match[2]
-    if explicit and (match := re.match(r"^(\d+(?:\.\d+)+)[.)]?\s+\S", text)):
+    if explicit and (match := re.match(r"^(\d+(?:\.\d+)*(?=[.)])|\d+(?:\.\d+)+)[.)]?\s+\S", text)):
         return "section", match[1]
     return None
 
@@ -63,6 +63,7 @@ class Block:
     source_location: str
     page_number: int | None = None
     level: int | None = None
+    kind: Literal["text", "list", "table", "code"] = "text"
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,7 @@ class Passage:
     clause: str | None = None
     point: str | None = None
     is_heading: bool = False
+    kind: Literal["text", "list", "table", "code"] = "text"
 
 
 def passage_is_heading(passage: Passage) -> bool:
@@ -100,19 +102,32 @@ class Source:
 
 
 def text_blocks(text: str, prefix: str = "Dòng", page: int | None = None) -> Iterable[Block]:
-    fenced = False
+    fence = ""
+    start = 0
+    code = []
     for number, line in enumerate(text.splitlines(), 1):
+        marker = re.match(r"^\s*(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            code.append(line)
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                yield Block("\n".join(code), f"{prefix} {start}–{number}", page, 0, "code")
+                fence, code = "", []
+            continue
+        if marker:
+            fence, start, code = marker[1], number, [line]
+            continue
         if not line.strip():
             continue
         line = line.strip()
-        if line.startswith(("~~~", "```")):
-            fenced = not fenced
-            continue
-        heading = None if fenced else re.match(r"^(#{1,6})\s+(.+)$", line)
+        heading = re.match(r"^(#{1,6})\s+(.+)$", line)
         if heading:
             yield Block(heading[2], f"{prefix} {number}", page, len(heading[1]))
         else:
-            yield Block(line, f"{prefix} {number}", page, 0 if fenced else None)
+            kind = ("table" if line.startswith("|") and line.count("|") >= 2 else
+                    "list" if re.match(r"^(?:[-+*]|\d+[.)]|[a-zđ]\))\s+", line, re.I) else "text")
+            yield Block(line, f"{prefix} {number}", page, kind=kind)
+    if code:
+        yield Block("\n".join(code), f"{prefix} {start}–{number}", page, 0, "code")
 
 
 def source_from_blocks(
@@ -123,8 +138,8 @@ def source_from_blocks(
     clause = point = None
     size = 0
     for block in blocks:
-        text = block.text.strip()
-        if not text:
+        text = block.text.strip("\r\n") if block.kind == "code" else block.text.strip()
+        if not text.strip():
             continue
         size += len(text)
         if size > MAX_TEXT:
@@ -162,7 +177,7 @@ def source_from_blocks(
             Passage(
                 text, block.source_location, tuple(item[1] for item in heading_stack),
                 block.page_number, clause=clause, point=point, is_heading=bool(heading or block.level) and not inline_leaf,
-                **metadata
+                kind=block.kind, **metadata
             )
         )
     if not passages:
@@ -200,7 +215,7 @@ def _docx_blocks(data: bytes) -> Iterable[Block]:
             yield Block(paragraph.text, f"Đoạn {number}", level=int(heading[1]) if heading else None)
         elif element.tag.endswith("}tbl"):
             for row_number, row in enumerate(Table(element, document).rows, 1):
-                yield Block(" | ".join(cell.text for cell in row.cells), f"Bảng {number}, hàng {row_number}")
+                yield Block(" | ".join(cell.text for cell in row.cells), f"Bảng {number}, hàng {row_number}", kind="table")
 
 
 def _xlsx_blocks(data: bytes) -> Iterable[Block]:
@@ -222,7 +237,7 @@ def _xlsx_blocks(data: bytes) -> Iterable[Block]:
                         f"{header}: {value}" if header else value
                         for header, value in zip(headers, values) if value
                     )
-                yield Block(row_text, f"Sheet {sheet.title}, hàng {number}")
+                yield Block(row_text, f"Sheet {sheet.title}, hàng {number}", kind="table")
 
 
 def parse_file(name: str, data: bytes, *, document_id: str | None = None) -> Source:

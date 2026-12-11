@@ -126,5 +126,40 @@ class Hierarchy:
                 out.append(self.nodes[node_id])
         return out
 
+    def named_scopes(self, question: str) -> dict[str, list[HierarchyNode]]:
+        """Resolve a quoted title or an explicit section name within its source tree."""
+        normalized = normalized_label(question)
+        if not re.search(r'["“«]|\b(?:muc|chuong|section|chapter)\s+', normalized):
+            return {}
+        targets = {}
+        for node in self.nodes.values():
+            if node.kind not in {"heading", "section", "subsection", "chapter", "article"}:
+                continue
+            title = normalized_label(node.label)
+            name = re.sub(r"^(?:(?:chapter|section|article|chuong|muc|dieu)\s+)?"
+                          r"\d+(?:\.\d+)*[.)]?\s+", "", title)
+            names = "|".join(re.escape(value) for value in dict.fromkeys((title, name)) if value)
+            if names and re.search(
+                rf'["“«](?:{names})["”»]|\b(?:muc|chuong|section|chapter)\s+(?:{names})'
+                r'(?=$|[.?,!;:]|\s+(?:of|cua|in|trong|is|does|includes?)\b)', normalized,
+            ):
+                targets.setdefault(title, []).append(node)
+        return targets
+
+    def lookup_topic(self, question: str) -> list[HierarchyNode]:
+        """Find explicit heading phrases in an individual lookup."""
+        query = " ".join(re.findall(r"\w+", normalized_label(question)))
+        matches = []
+        for node in self.nodes.values():
+            if node.kind not in {"heading", "section", "subsection", "article"}:
+                continue
+            label = normalized_label(node.label)
+            title = re.sub(r"^(?:(?:article|section|subsection|dieu|muc|tieu muc)\s+)?"
+                           r"\d+(?:\.\d+)*[a-z]?[.) :–-]+", "", label)
+            title = " ".join(re.findall(r"\w+", title))
+            if len(title.split()) >= 3 and f" {title} " in f" {query} ":
+                matches.append(node)
+        return matches
+
     def scope(self, evidence_id: str, kinds: set[str]) -> HierarchyNode | None:
         return next((node for node in self.ancestors(self.by_evidence.get(evidence_id)) if node.kind in kinds), None)

@@ -18,3 +18,10 @@ The four original tracked result files were moved as-is. The additional evaluati
 ## Local traces
 
 Raw A–F and A–G traces, Ollama responses, full prompts, source excerpts, and the HTML capture live in the local `.rag_data/` directory. The reports retain the stage outcomes and recorded metrics. See [the replay instructions](../../docs/ROOT_CAUSE_ANALYSIS.md#tái-chạy) for the commands and source snapshot required to produce a local trace.
+
+## General-purpose RAG
+
+The `general_baseline` and `general_candidate` files contain the paired 60-case
+held-out run. The JSONL files contain individual cases, while the summaries
+group metrics and denominators by domain and question category.
+[Protocol and interpretation](../../docs/GENERAL_PURPOSE_RAG.md).

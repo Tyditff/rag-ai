@@ -1,7 +1,7 @@
 """Budgeted Ollama generation, evidence validation, and bounded repair."""
 
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from decimal import Decimal
 from fractions import Fraction
 from time import perf_counter
@@ -11,12 +11,13 @@ from httpx import HTTPError
 from ollama import Client, ResponseError
 from pydantic import BaseModel, Field, PrivateAttr, ValidationError, model_validator
 from .calculator import (
-    CLOCK_MENTION, CLOCK_OFFSET, NUMBER, Calculation, CalculationResult, Clock, Duration, Step, calculate,
-    clock_mentions, decimal_number, direct_calculations, relative_time_calculation,
+    CLOCK_MENTION, CLOCK_OFFSET, NUMBER, Calculation, CalculationResult, Clock, Duration, Quantity, Step, calculate,
+    clock_mentions, decimal_number, direct_calculations, relative_time_calculation, unit_quantities,
 )
 
 from .query import (
-    STOP_WORDS, Facets, QueryPlan, ScopeEvidence, ScopeRelation, apply_facets, compound_question,
+    EXACT_IDENTIFIER, STOP_WORDS, Facets, Need, QueryPlan, RequestedOutput, ScopeEvidence, ScopeRelation, apply_facets,
+    compound_question,
     contains_phrase, lexical, surface_plan,
 )
 from .reranker import BGE_RERANKER, cross_encoder
@@ -25,7 +26,7 @@ from .retrieval import (
     HybridIndex, Rejection, SearchFilters, SearchHit, SearchTrace, decompose, fold, quality_issue,
     requests_full_scope, tokens,
 )
-from .rules import MONEY, monetary_decisions, monetary_value
+from .rules import MONEY, inapplicable_range, monetary_decisions, monetary_value
 
 
 class Quote(BaseModel):
@@ -71,6 +72,8 @@ class Review(BaseModel):
     covered: list[int] | None = None
     reasons: dict[int, str] = Field(default_factory=dict)
     validated_slots: tuple[int, int] | None = None
+    task_states: dict[int, str] = Field(default_factory=dict)
+    task_claims: dict[int, list[int]] = Field(default_factory=dict)
 
     @model_validator(mode="before")
     @classmethod
@@ -79,6 +82,7 @@ class Review(BaseModel):
             return value
         claims = {}
         requirements = {}
+        supporting = {}
         for key, item in value.items():
             match = re.fullmatch(r"(claim|task)_([1-9]\d*)", key)
             if not match:
@@ -86,30 +90,47 @@ class Review(BaseModel):
             group, position = match[1], int(match[2])
             if group == "claim" and isinstance(item, str) and item in VERDICTS:
                 claims[position] = item
-            elif group == "task" and isinstance(item, bool):
-                requirements[position] = item
+            elif group == "task" and (isinstance(item, bool) or item in TASK_STATES):
+                requirements[position] = ("answered" if item else "missing_evidence") if isinstance(item, bool) else item
+            elif group == "task" and isinstance(item, dict) and item.get("state") in TASK_STATES:
+                numbers = item.get("claims")
+                if not isinstance(numbers, list) or not all(type(number) is int for number in numbers):
+                    raise ValueError("Invalid supporting claim numbers")
+                requirements[position] = item["state"]
+                supporting[position] = numbers
             else:
                 raise ValueError("Invalid verification verdict")
         if (not claims or not requirements or set(claims) != set(range(1, len(claims) + 1))
                 or set(requirements) != set(range(1, len(requirements) + 1))):
             raise ValueError("Missing verification slot")
         reasons = {number: verdict for number, verdict in claims.items() if verdict != "supported"}
-        return {"reject": sorted(reasons), "complete": all(requirements.values()), "reasons": reasons,
-                "covered": sorted(number for number, done in requirements.items() if done),
+        for number, selected in supporting.items():
+            if requirements[number] == "answered" and not (selected and all(claims.get(i) == "supported" for i in selected)):
+                requirements[number] = "partial" if any(claims.get(i) == "supported" for i in selected) else "missing_evidence"
+        covered = sorted(number for number, state in requirements.items() if state == "answered")
+        return {"reject": sorted(reasons), "complete": len(covered) == len(requirements), "reasons": reasons,
+                "covered": covered, "task_states": requirements, "task_claims": supporting,
                 "validated_slots": (len(claims), len(requirements))}
 
     @classmethod
-    def output_format(cls, claim_count: int, requirement_count: int) -> dict:
+    def output_format(cls, claim_count: int, requirement_count: int, detailed: bool = False) -> dict:
+        task = {"type": "boolean"}
+        if detailed:
+            task = {"type": "object", "required": ["state", "claims"], "additionalProperties": False,
+                    "properties": {"state": {"type": "string", "enum": list(TASK_STATES)},
+                                   "claims": {"type": "array", "uniqueItems": True,
+                                              "items": {"type": "integer", "minimum": 1, "maximum": claim_count}}}}
         properties = {
             **{f"claim_{number}": {"type": "string", "enum": list(VERDICTS)}
                for number in range(1, claim_count + 1)},
-            **{f"task_{number}": {"type": "boolean"} for number in range(1, requirement_count + 1)},
+            **{f"task_{number}": task for number in range(1, requirement_count + 1)},
         }
         return {"title": "Review", "type": "object", "properties": properties,
                 "required": list(properties), "additionalProperties": False}
 
 
 VERDICTS = ("supported", "unsupported", "contradicted", "wrong_scope", "invalid_reasoning")
+TASK_STATES = ("answered", "partial", "missing_evidence", "conflicting_evidence")
 
 
 class CalculationProposal(BaseModel):
@@ -150,9 +171,15 @@ REVIEW_PROMPT = (
     "Check identities, negation, conditions, units and exceptions. An invented claim is unsupported; the "
     "opposite of its evidence is contradicted; a different subject or scope is wrong_scope. Use "
     "invalid_reasoning for an invalid calculation or inference. Paraphrases and derived values can be correct. "
-    "User premises can support a scenario, while document rules require citations. For task_N return true "
-    "only if the supported claims fully answer that request. A heading or restatement is not an answer. "
-    "Decide every claim independently. Return JSON only."
+    "User premises can support a scenario, while document rules require citations. "
+)
+REVIEW_BOOLEAN_TASK = "For task_N return true only if the supported claims fully answer that request. "
+REVIEW_END = "A heading or restatement is not an answer. Decide every claim independently. Return JSON only."
+APPLICABILITY_REVIEW = (
+    " Preserve the conditions and exceptions in a source rule. For an applied conclusion, "
+    "substitute the scenario facts into every needed condition before accepting the outcome. If the amount "
+    "or subject is outside a cited range or scope, reject the application even if the outcome is copied "
+    "verbatim. Never infer a prerequisite from the existence of a rule. Check AND, OR, NOT, units, dates and exceptions."
 )
 SPAN_PROMPT = (
     "Answer directly in the question's language. Explain or summarize in your own words when asked. "
@@ -220,6 +247,8 @@ class Answer:
     requirements: list[str] = field(default_factory=list)
     missing_requirements: list[str] = field(default_factory=list)
     audit: list[dict] = field(default_factory=list)
+    section_pages: list[str] = field(default_factory=list)
+    output_states: dict[str, str] = field(default_factory=dict)
 
 
 def _location(hit: SearchHit) -> str:
@@ -278,6 +307,22 @@ def resolve_spans(draft: SpanDraft, spans: dict[str, Quote]) -> Draft:
             spans.get(ref, Quote(source="", quote="")) for ref in dict.fromkeys(claim.refs)
         ]) for claim in draft.claims
     ])
+
+
+def _restore_cited_rules(draft: Draft, context: dict[str, SearchHit], limit: int) -> Draft:
+    rules = {}
+    for claim in draft.claims:
+        if claim.origin != "document":
+            continue
+        for proof in claim.evidence:
+            if proof.source not in context:
+                continue
+            headings = context[proof.source].chunk.heading_path
+            if any(lexical(proof.quote) == lexical(heading) for heading in headings):
+                continue
+            rules.setdefault(lexical(proof.quote), Claim(text=proof.quote, evidence=[proof]))
+    claims = list(rules.values())[:limit]
+    return Draft(status="partial" if claims else "insufficient", claims=claims)
 
 
 def context_for(hits: list[SearchHit], question: str, settings: GenerationSettings,
@@ -418,23 +463,50 @@ def rerank(client: Client, settings: GenerationSettings, question: str, trace: S
 
 
 def analyze_query(client: Client, settings: GenerationSettings, question: str,
-                  plan: QueryPlan, *, expand: bool, audit: list[dict] | None = None) -> tuple[QueryPlan, tuple[int, int]]:
+                  plan: QueryPlan, *, expand: bool, evidence_terms: str = "",
+                  audit: list[dict] | None = None) -> tuple[QueryPlan, tuple[int, int]]:
+    complex_request = bool(plan.subqueries or plan.needs or compound_question(question)
+                           or len(question_requirements(question)) > 1 or evidence_terms or len(lexical(question)) >= 20)
+    output_format = None
     prompt = (
         "Phân tích câu hỏi để tìm tài liệu. Trích NGUYÊN CỤM TỪ trong câu hỏi làm entities (đối tượng "
         "chủ đề hoặc sản phẩm), actors (người, tổ chức hay nhóm mà quy định áp dụng), actions (hành vi), "
         "conditions (điều kiện). Không coi tên tài liệu chung là thực thể. Lập tối đa hai truy vấn con "
         "khi câu hỏi có các nhiệm vụ riêng. Đừng suy diễn dữ kiện. Trả JSON theo schema."
     )
+    if complex_request:
+        output_format = Facets.model_json_schema()
+        output_format["required"] = ["given_facts", "outputs", "needs"]
+        prompt = (
+            "Plan a document lookup in the user's language. Copy each requested result as a separate verbatim "
+            "fragment in outputs.request. Assign its intent and list the 1-based earlier output indexes it depends on. "
+            "Copy stated premises in given_facts and scope limits in conditions. For separate evidence requirements, "
+            "write up to four short standalone searches in needs. Set need.output to the 1-based output it supports. "
+            "Include independent criteria, exception or procedure lookups where needed. Search for general rules "
+            "rather than the premise values. Keep the entity when it limits the rule. For a simple lookup use empty "
+            "needs. Copy entities, actors and actions verbatim when useful. Do not answer or infer facts. Return JSON."
+        )
     if expand:
-        prompt += " Thêm tối đa hai biến thể đồng nghĩa cho retrieval. Giữ nguyên phạm vi, đối tượng và số liệu."
+        prompt += " You may add up to two synonyms for search without changing the user's scope."
+    planner_input = question
+    outcomes = question_requirements(question)
+    if len(outcomes) >= 3:
+        planner_input += "\nExplicit requested parts (data):\n" + "\n".join(
+            f"{number}. {item}" for number, item in enumerate(outcomes, 1)
+        )
+    if evidence_terms:
+        prompt += (" Use the verified excerpts solely as search data. On this retry use any identifier or "
+                   "category established there to look up the missing dependent rule. Keep the original outputs.")
+        planner_input += "\nVerified excerpts (data):\n" + evidence_terms
     try:
         result, response, _ = structured(
-            client, settings, Facets, prompt, question, predict=190, auxiliary=True, audit=audit, stage="query_analysis",
+            client, settings, Facets, prompt, planner_input, predict=512 if complex_request else 190,
+            auxiliary=True, audit=audit, stage="query_analysis", output_format=output_format,
         )
     except (ResponseError, ConnectionError, HTTPError):
         return plan, (0, 0)
     usage = (response.prompt_eval_count or 0, response.eval_count or 0)
-    return (apply_facets(question, plan, result) if result else plan), usage
+    return (apply_facets(question, plan, result, evidence_terms) if result else plan), usage
 
 
 def review_scopes(client: Client, settings: GenerationSettings,
@@ -559,25 +631,40 @@ def review_scopes(client: Client, settings: GenerationSettings,
 def retrieve(
     client: Client, settings: GenerationSettings, index: HybridIndex, question: str, filters: SearchFilters,
     *, supplementary: bool = False, plan: QueryPlan | None = None, with_scope: bool = True,
-    audit: list[dict] | None = None,
+    audit: list[dict] | None = None, evidence_terms: str = "",
 ) -> tuple[SearchTrace, tuple[int, int]]:
     from .hierarchy import references
 
     usage = [0, 0]
     exact = references(question)
     plan = plan or surface_plan(question, decompose(question)[1:] if settings.hybrid else ())
-    needs_analysis = plan.actors or plan.subqueries or plan.entities or plan.numbers or compound_question(question)
-    if (settings.query_analysis and settings.focus_ranking and not exact
-            and ((not plan.analyzed and needs_analysis) or supplementary)):
-        plan, usage = analyze_query(client, settings, question, plan, expand=supplementary, audit=audit)
+    requested = question_requirements(question)
+    multiple = len(requested) > 1 and not requests_full_scope(question)
+    needs_analysis = (plan.actors or plan.subqueries or plan.entities or plan.numbers or multiple
+                      or compound_question(question) or len(lexical(question)) >= 20)
+    if (settings.query_analysis and settings.focus_ranking and (not exact or multiple)
+            and ((not plan.analyzed and needs_analysis) or (supplementary and bool(evidence_terms or not plan.needs)))):
+        plan, usage = analyze_query(client, settings, question, plan, expand=supplementary,
+                                    evidence_terms=evidence_terms, audit=audit)
         usage = list(usage)
+    if multiple and not plan.needs and not exact:
+        lookups = tuple(Need(task, "rule") for task in requested if 8 <= len(task) <= 160)
+        if len(lookups) > 1:
+            plan = replace(plan, needs=lookups[:4])
+    if len(requested) >= 3 and multiple:
+        typed = {lexical(item.request): item for item in plan.outputs}
+        outputs = tuple(typed.get(lexical(task), RequestedOutput(task, "lookup")) for task in requested)
+        needs = tuple(replace(need, output=next((pos for pos, task in enumerate(requested, 1)
+                                                if contains_phrase(need.question, task)), None))
+                      for need in plan.needs)
+        plan = replace(plan, outputs=outputs, needs=needs)
     trace = index.search(
         question, client, filters, limit=settings.top_k, hybrid=settings.hybrid, supplementary=supplementary,
         candidate_k=settings.candidate_k, mode=settings.retrieval_mode, plan=plan,
         defer_context=True, focused=settings.focus_ranking,
     )
     if not trace.exact_references:
-        if settings.query_analysis and settings.focus_ranking and with_scope:
+        if settings.query_analysis and settings.focus_ranking and with_scope and not plan.needs:
             scope = review_scopes(client, settings, index, trace, audit=audit)
             usage[0] += scope[0]
             usage[1] += scope[1]
@@ -587,6 +674,21 @@ def retrieve(
                 trace.hits.sort(key=lambda hit: -(hit.focus_score + 0.20 * (hit.scope == "match")))
             trace.stages["scope"] = list(trace.hits)
         index.assemble(trace, filters, settings.top_k, focused=settings.focus_ranking)
+        if settings.verify and plan.needs and MONEY.search(question):
+            windows = [*trace.hits, *index.adjacent_scope_windows(trace.hits, filters)]
+            lookup = {hit.chunk.text: hit for hit in windows}
+            decisions = monetary_decisions(question, lookup)
+            existing = {hit.chunk.text for hit in trace.hits}
+            additions = [lookup[key] for key in dict.fromkeys(decision.rule.key for decision in decisions)
+                         if key not in existing]
+            if additions:
+                matched_scopes = {hit.chunk.chunk_id: (hit.chunk.document_id, hit.chunk.heading_path) for hit in trace.hits}
+                for key, ids in trace.need_sources.items():
+                    related = [hit.chunk.chunk_id for hit in additions if
+                               (hit.chunk.document_id, hit.chunk.heading_path) in {matched_scopes.get(i) for i in ids}]
+                    trace.need_sources[key] = list(dict.fromkeys([*related, *ids]))
+                trace.hits = [*additions, *trace.hits][:settings.top_k]
+                trace.stages["applicable_rules"] = additions
     usage[0] += trace.rerank_tokens[0]
     usage[1] += trace.rerank_tokens[1]
     return trace, tuple(usage)
@@ -604,7 +706,9 @@ def _contains_quote(text: str, quote: str, minimum: int) -> bool:
 POINT_LINE = re.compile(r"(?im)^\s*([a-zđ])\)\s+(\S.*)$")
 NUMBERED_LINE = re.compile(r"(?m)^\s*(\d+[.)])\s+\S")
 POINT_NAME = re.compile(r"\b(?:điểm|point)\s+([a-zđ])(?!\w)", re.I)
-REFERENCE_CODE = re.compile(r"\b(?:[A-Z]{2,}(?:-[A-Z0-9]+)+|[A-Z]{2,}\d+[A-Z0-9]*)\b")
+QUALIFIED_VALUE = re.compile(
+    rf"^(?:(?:[a-zđ]|\d+)[.)]\s*)?{NUMBER}\s+\S+\s+(?:đối với|for)\s+([^;.!?]+)", re.I,
+)
 RULE_FOLLOWUP = re.compile(
     r"^(?:(?:giai thich ly do|giai thich can cu|neu ly do|explain why|show your reasoning)"
     r"(?:\s+(?:va|and)\s+)?)?"
@@ -664,6 +768,12 @@ def _rule_explanations(question, requirements, context):
             action = f" Hành vi được nêu tại nguồn: {quote.rstrip(';.: ')}."
         elif needs_point:
             missing_point = True
+        else:
+            threshold_point = next((match for match in POINT_LINE.finditer(chunk.body or chunk.text)
+                                    if contains_phrase(match.group(), rule.threshold)), None)
+            if threshold_point and chunk.article and chunk.clause:
+                location = f"điểm {threshold_point[1]} khoản {chunk.clause} Điều {chunk.article}"
+                evidence.append(Quote(source=rule.key, quote=threshold_point.group().strip()))
         basis = f"Căn cứ {location}" if location else "Căn cứ tài liệu"
         claims.append(Claim(
             text=f"Theo giả định trong câu hỏi, khung áp dụng là: {rule.outcome}.\n"
@@ -751,6 +861,11 @@ def confirms_calculated_result(text: str, result: CalculationResult, evidence: s
     values = numeric_values(text)
     if isinstance(result.value, Duration):
         return not values or bool(values & {Fraction(result.value.minutes), Fraction(result.value.minutes, 60)})
+    if isinstance(result.value, Quantity):
+        return not values or (
+            result.value in unit_quantities(text)
+            and unit_quantities(text) <= unit_quantities(evidence) | {result.value}
+        )
     return not values or (
         result.value in values and values <= numeric_values(evidence) | {result.value}
     )
@@ -800,7 +915,7 @@ def _calculation_candidates(draft: Draft, context: dict[str, SearchHit], questio
 
 
 def check_claims(draft: Draft, context: dict[str, SearchHit], question: str,
-                 interval: Claim | None = None) -> tuple[list[Claim], list[str]]:
+                 interval: Claim | None = None, requirements: list[str] | tuple[str, ...] = ()) -> tuple[list[Claim], list[str]]:
     accepted = []
     checks = []
     seen = set()
@@ -810,7 +925,8 @@ def check_claims(draft: Draft, context: dict[str, SearchHit], question: str,
             checks.append(f"Nhận định {number}: rỗng hoặc lặp.")
             continue
         text = claim.text.strip()
-        if "\n" not in text and (text.endswith("?") or (text.endswith(":") and not quantities(text))):
+        if "\n" not in text and (text.endswith("?") or (text.endswith(":") and not quantities(text))
+                                   or any(lexical(part) == lexical(text) for part in requirements)):
             checks.append(f"Nhận định {number}: chỉ là câu hỏi hoặc tiêu đề chưa có kết luận.")
             continue
         if any(
@@ -820,6 +936,16 @@ def check_claims(draft: Draft, context: dict[str, SearchHit], question: str,
             checks.append(f"Nhận định {number}: nguồn hoặc trích đoạn không tồn tại.")
             continue
         quotes = [proof.quote for proof in claim.evidence]
+        if mismatch := next((rule for quote in quotes if (rule := inapplicable_range(question, claim.text, quote))), None):
+            checks.append(f"Nhận định {number}: điều kiện định lượng trong trích dẫn không khớp tình huống ({mismatch}).")
+            continue
+        qualifiers = [match[1] for quote in quotes if (match := QUALIFIED_VALUE.match(quote))]
+        if requirements and qualifiers and (claim.origin != "inference" or len(quotes) < 2) and any(
+            not contains_phrase(question, qualifier) and not contains_phrase(claim.text, qualifier)
+            for qualifier in qualifiers
+        ):
+            checks.append(f"Nhận định {number}: kết quả bỏ điều kiện trong nguồn và chưa chứng minh điều kiện đó.")
+            continue
         if claim.user_evidence and quotes and not claim.calculation:
             # Some drafts repeat a document quote in both evidence fields. Its validated citation suffices.
             user_evidence = [
@@ -862,8 +988,8 @@ def check_claims(draft: Draft, context: dict[str, SearchHit], question: str,
         if not _point_citations_match(claim, context):
             checks.append(f"Nhận định {number}: điểm trong dẫn chiếu không khớp đoạn đã trích.")
             continue
-        codes = set(REFERENCE_CODE.findall(claim.text))
-        known_codes = set(REFERENCE_CODE.findall(source_text + "\n" + "\n".join(claim.user_evidence)))
+        codes = set(EXACT_IDENTIFIER.findall(claim.text))
+        known_codes = set(EXACT_IDENTIFIER.findall(source_text + "\n" + "\n".join(claim.user_evidence)))
         if not codes <= known_codes:
             checks.append(f"Nhận định {number}: mã định danh không có trong căn cứ: {', '.join(sorted(codes - known_codes))}.")
             continue
@@ -894,6 +1020,8 @@ def check_claims(draft: Draft, context: dict[str, SearchHit], question: str,
                     known.add((Decimal(calculated.value.minutes) / 60, "gio"))
                 elif isinstance(calculated.value, Fraction):
                     numbers |= {value for value, _ in quantities(claim.text) if Fraction(value) == calculated.value}
+                elif isinstance(calculated.value, Quantity):
+                    known |= quantities(calculated.output)
             derived_quantities = {(value, unit) for value in numbers for _, unit in known}
             if quantities(claim.text) <= known | premise | derived_quantities and clock_mentions(claim.text) <= clocks:
                 verified_claim = claim.model_copy()
@@ -945,6 +1073,14 @@ def question_requirements(question: str) -> list[str]:
     numbered = re.split(r"(?:^|\n)\s*\d{1,2}[.)]\s+", question)
     if len(numbered) >= 3 and not numbered[0].strip():
         return [piece.strip() for piece in numbered[1:] if piece.strip()]
+    request_list = re.search(
+        r"(?:^|(?<=[.!?;])\s*)(?:hãy\s+)?(?:xác định|cho biết|nêu|trình bày|state|identify|determine|report|give)"
+        r"\s+([^.!?;]+)", question, re.IGNORECASE,
+    )
+    if request_list:
+        items = re.split(r"\s*(?:,\s*(?:and\s+|và\s+)?|\s+(?:và|and)\s+)\s*", request_list[1], flags=re.I)
+        if len(items) >= 3 and all(len(lexical(item)) >= 2 for item in items):
+            return items
     parts = []
     for sentence in re.split(r"(?<=\?)\s*|;\s*", question):
         clauses = re.split(r"\s+(?:và|rồi|and)\s+", sentence.strip(), flags=re.IGNORECASE)
@@ -1006,6 +1142,82 @@ EXPLICIT_QUOTE = re.compile(
     r"quote verbatim|quote the full text|show the full text)\b"
 )
 ANALYSIS_REQUEST = re.compile(r"\b(?:giai thich|tom tat|phan tich|so sanh|ap dung|explain|summari[sz]e|compare)\b")
+SECTION_PAGE_CHARS = 6000
+
+
+def _section_pages(text: str) -> list[str]:
+    pages = []
+    start = 0
+    while len(text) - start > SECTION_PAGE_CHARS:
+        end = start + SECTION_PAGE_CHARS
+        tail = start + SECTION_PAGE_CHARS // 2
+        split = text.rfind("\n", tail, end) + 1 or text.rfind(" ", tail, end) + 1 or end
+        pages.append(text[start:split])
+        start = split
+    pages.append(text[start:])
+    return pages
+
+
+def _render_full_section(trace, model, start, events) -> Answer:
+    context = {f"S{n}": hit for n, hit in enumerate(trace.hits, 1)}
+    claims = []
+    included = 0
+    for key, hit in context.items():
+        body = "\n".join(member.body for member in hit.members)
+        if body and body == hit.chunk.text:
+            included += len(hit.members)
+            claims.append(Claim(text=body, evidence=[Quote(source=key, quote=body)]))
+    missing = list(trace.missing_references)
+    if included != trace.section_passages:
+        missing.append("Một số đoạn gốc chưa được xuất đầy đủ.")
+    checks = [f"Đã đối chiếu {included}/{trace.section_passages} đoạn gốc theo cấu trúc tài liệu.", *missing]
+    if claims:
+        status = "excerpt-partial" if missing else "excerpt"
+        text = "\n\n".join(f"{claim.text} [Nguồn {claim.evidence[0].source}]" for claim in claims)
+    else:
+        status = "insufficient"
+        text = "Chưa xác định được phạm vi cần trích xuất. Kiểm tra tên mục hoặc chọn tài liệu nguồn."
+    if missing:
+        text += "\n\nPhạm vi chưa lấy đủ\n" + "\n".join(f"- {item}" for item in missing)
+    pages = _section_pages(text)
+    if events is not None:
+        events.extend([
+            {"stage": "section_rendering", "references": trace.exact_references, "missing": missing,
+             "expected_passages": trace.section_passages, "rendered_passages": included,
+             "source_locations": [member.source_location for hit in trace.hits for member in hit.members],
+             "pages": len(pages), "generation_called": False, "verification": "source_structure"},
+            {"stage": "final", "status": status, "response": text, "missing_requirements": missing,
+             "checks": checks, "rendered_by": "source_section"},
+        ])
+    return Answer(text, status, claims, context, [trace], checks, seconds=round(perf_counter() - start, 3),
+                  model=model, requirements=trace.exact_references, missing_requirements=missing,
+                  audit=events or [], section_pages=pages, output_states={
+                      ref: "missing_evidence" if any(item == ref or item.startswith(ref + " (") for item in missing)
+                      else "partial" if included != trace.section_passages else "answered"
+                      for ref in trace.exact_references
+                  })
+
+
+def _combine_extraction(section: Answer, response: Answer) -> Answer:
+    source_ids = {key: f"S{len(section.context) + n}" for n, key in enumerate(response.context, 1)}
+    context = {**section.context, **{source_ids[key]: hit for key, hit in response.context.items()}}
+    claims = [*section.claims, *(claim.model_copy(update={"evidence": [
+        quote.model_copy(update={"source": source_ids[quote.source]}) for quote in claim.evidence
+    ]}) for claim in response.claims)]
+    tail = re.sub(r"\[Nguồn (S\d+)\]", lambda match: f"[Nguồn {source_ids.get(match[1], match[1])}]", response.text)
+    text = f"{section.text}\n\n{tail}"
+    missing = [*section.missing_requirements, *response.missing_requirements]
+    status = ("answered" if section.status == "excerpt" and response.status in {"answered", "excerpt"}
+              else "partial" if claims else "insufficient")
+    audit = []
+    if section.audit or response.audit:
+        audit = [*section.audit, *response.audit, {"stage": "combined_answer", "status": status,
+                                                  "source_ids": source_ids, "response": text}]
+    return replace(response, text=text, status=status, claims=claims, context=context,
+                   traces=[*section.traces, *response.traces], checks=[*section.checks, *response.checks],
+                   seconds=round(section.seconds + response.seconds, 3), audit=audit, missing_requirements=missing,
+                   requirements=[*section.requirements, *response.requirements], section_pages=_section_pages(text),
+                   output_states={**section.output_states, **response.output_states})
 
 
 def exact_source_excerpts(
@@ -1101,20 +1313,26 @@ def answer_question(
     was_truncated = False
     claims = []
     partial = None
+    deterministic_partial = None
     excerpt_fallback = None
     status = "insufficient"
     context = {}
     model_context = ""
     context_rejections = []
     events = [] if audit else None
-    requirements = question_requirements(question)
+    base_requirements = question_requirements(question)
+    requirements = base_requirements
     full_scope = requests_full_scope(question)
     folded_question = fold(question)
-    quote_only = bool(EXPLICIT_QUOTE.search(folded_question) and not ANALYSIS_REQUEST.search(folded_question))
+    analysis_requested = bool(ANALYSIS_REQUEST.search(folded_question))
+    quote_only = bool(EXPLICIT_QUOTE.search(folded_question) and not analysis_requested)
     covered = set()
     retry_output = False
     repair_notes = []
     missing_scope_ids = set()
+    output_states = {}
+    planned_requirements = []
+    listed_outcomes = list(base_requirements) if len(base_requirements) >= 3 else []
 
     def log(stage: str, **details):
         if events is not None:
@@ -1126,17 +1344,35 @@ def answer_question(
     def finish() -> Answer:
         missing = [item for i, item in enumerate(requirements, 1) if i not in covered]
         text = render_answer(status, claims)
-        if status == "partial" and len(requirements) > 1 and 0 < len(missing) < len(requirements):
-            text += "\n" + "\n".join(f"- {item}" for item in missing)
+        if status == "partial" and len(requirements) > 1 and missing:
+            labels = {"partial": "mới trả lời một phần", "conflicting_evidence": "bằng chứng mâu thuẫn"}
+            text += "\n" + "\n".join(
+                f"- {item} ({labels[output_states[item]]})" if output_states.get(item) in labels else f"- {item}"
+                for item in missing
+            )
+        states = {item: ("answered" if number in covered else
+                         output_states.get(item, "partial" if len(requirements) == 1 and claims else "missing_evidence"))
+                  for number, item in enumerate(requirements, 1)}
         log("final", status=status, response=text, claims=[_claim_record(claim) for claim in claims],
-            missing_requirements=missing, checks=checks,
+            missing_requirements=missing, checks=checks, output_states=states,
             rendered_by="backend_insufficient" if not claims else "backend_render_answer",
             seconds=round(perf_counter() - start, 4))
         return Answer(
             text, status, claims, context, traces, checks,
             *totals, round(perf_counter() - start, 3), was_truncated, model_context, settings.model,
-            context_rejections, requirements, missing, events or [],
+            context_rejections, requirements, missing, events or [], output_states=states,
         )
+
+    if isinstance(index, HybridIndex) and (full_scope or EXPLICIT_QUOTE.search(folded_question)):
+        first, boundary, followup = question.partition(";")
+        if (boundary and followup.strip() and not ANALYSIS_REQUEST.search(fold(first))
+                and (requests_full_scope(first) or EXPLICIT_QUOTE.search(fold(first)))):
+            if section := index.full_section(first, filters):
+                primary = _render_full_section(section, settings.model, start, events)
+                response = answer_question(followup.strip(), settings, client, index=index, filters=filters, audit=audit)
+                return _combine_extraction(primary, response)
+        if not analysis_requested and (section := index.full_section(question, filters)):
+            return _render_full_section(section, settings.model, start, events)
 
     calculation_start = perf_counter()
     if calculations := direct_calculations(question):
@@ -1152,13 +1388,6 @@ def answer_question(
             covered=sorted(covered), seconds=round(perf_counter() - calculation_start, 4))
         return finish()
 
-    expected = set(range(1, len(requirements) + 1))
-    request_list = ""
-    if len(requirements) > 1:
-        request_list = "\nYêu cầu cần trả lời:\n" + "\n".join(
-            f"{number}. {requirement}" for number, requirement in enumerate(requirements, 1)
-        )
-
     def record(response, truncated):
         nonlocal was_truncated
         totals[0] += response.prompt_eval_count or 0
@@ -1171,17 +1400,27 @@ def answer_question(
         active = settings
         if full_scope and not quote_only and settings.num_ctx >= 4096:
             active = replace(active, num_predict=max(settings.num_predict, min(1536, settings.num_ctx // 4)))
+        elif len(listed_outcomes or planned_requirements) >= 3:
+            active = replace(active, num_predict=max(settings.num_predict, min(768, settings.num_ctx // 4)))
         if attempt and retry_output:
             active = replace(active, num_predict=min(max(active.num_predict, settings.num_predict * 2, 1024),
                                                      settings.num_ctx // 2))
         claims, status = [], "insufficient"
         covered = set()
+        output_states = {}
         missing_refs = []
+        needs = ()
         if index is not None:
             if isinstance(index, HybridIndex):
                 prior_plan = traces[-1].plan if traces else None
+                evidence_terms = ""
+                if partial and prior_plan and any(output.depends_on for output in prior_plan.outputs):
+                    evidence_terms = "\n".join(dict.fromkeys(
+                        proof.quote for claim in partial[0] for proof in claim.evidence
+                    ))[:1400]
                 trace, retrieval_usage = retrieve(
-                    client, settings, index, question, filters, supplementary=bool(attempt), plan=prior_plan, audit=events,
+                    client, settings, index, question, filters, supplementary=bool(attempt), plan=prior_plan,
+                    audit=events, evidence_terms=evidence_terms,
                 )
                 totals[0] += retrieval_usage[0]
                 totals[1] += retrieval_usage[1]
@@ -1190,8 +1429,11 @@ def answer_question(
                                      supplementary=bool(attempt))
             traces.append(trace)
             hits = trace.hits
+            if settings.verify and trace.plan and not quote_only:
+                needs = trace.plan.needs
             log("retrieval", attempt=attempt + 1, question=question, queries=trace.queries,
-                plan=vars(trace.plan) if trace.plan else None, reranker=trace.rerank_status,
+                plan=asdict(trace.plan) if trace.plan else None, reranker=trace.rerank_status,
+                need_anchors=trace.need_anchors, need_sources=trace.need_sources,
                 seconds=round(perf_counter() - retrieval_start, 4))
             missing_refs = trace.missing_references
             if missing_refs:
@@ -1200,15 +1442,49 @@ def answer_question(
                 checks.append(f"{trace.expansion_omitted} đoạn liên quan vượt giới hạn mở rộng.")
         else:
             hits = direct or []
+        active_plan = traces[-1].plan if traces else None
+        if (isinstance(index, HybridIndex) and len(base_requirements) == 1 and active_plan and active_plan.outputs
+                and all(output.intent == "extract" for output in active_plan.outputs)
+                and (section := index.full_section(question, filters))):
+            return replace(_render_full_section(section, settings.model, start, events),
+                           input_tokens=totals[0], output_tokens=totals[1])
+        if not planned_requirements and active_plan and len(active_plan.outputs) > 1:
+            planned_requirements = [output.request for output in active_plan.outputs]
+        detailed = bool(listed_outcomes or planned_requirements) and not quote_only
+        tasks = {lexical(task): task for task in (listed_outcomes or planned_requirements or base_requirements)}
+        if not detailed:
+            for need in needs:
+                tasks.setdefault(lexical(need.question), need.question)
+        requirements = list(tasks.values())
+        expected = set(range(1, len(requirements) + 1))
+        need_questions = {lexical(need.question) for need in needs}
+        need_slots = {i for i, task in enumerate(requirements, 1) if lexical(task) in need_questions}
+        request_list = ""
+        if len(requirements) >= 3 and detailed:
+            active = replace(active, num_predict=max(active.num_predict, min(768, active.num_ctx // 4)))
+        if len(requirements) > 1:
+            request_list = "\nYêu cầu cần trả lời:\n" + "\n".join(
+                f"{number}. {task}" for number, task in enumerate(requirements, 1)
+            )
         context_start = perf_counter()
         context = context_for(hits, question + request_list, active, context_rejections)
         if isinstance(index, HybridIndex):
             context = {f"S{position}": hit for position, hit in enumerate(
                 index.order_context(list(context.values())), 1,
             )}
+        need_context = {}
+        if needs:
+            child_ids_by_window = {hit.chunk.chunk_id: hit.chunk.child_ids for hit in hits}
+            for need in needs:
+                windows = trace.need_sources.get(need.question, ())
+                need_context[lexical(need.question)] = tuple(dict.fromkeys(
+                    key for window in windows for key, hit in context.items()
+                    if hit.chunk.chunk_id == window or hit.chunk.chunk_id in child_ids_by_window[window]
+                ))
         log("context", attempt=attempt + 1, question=question, requirements=requirements,
             budget={"context": active.num_ctx, "output": active.num_predict},
             sources={key: {"location": _location(hit), "text": hit.chunk.text} for key, hit in context.items()},
+            need_context={need.question: need_context[lexical(need.question)] for need in needs},
             seconds=round(perf_counter() - context_start, 4))
         if index is not None and trace.exact_references:
             packed_scopes = {hit.expansion.split(" · budget child", 1)[0] for hit in context.values()}
@@ -1222,6 +1498,13 @@ def answer_question(
             checks.append("Chưa có đoạn thực chất trong ngân sách context.")
             if client is None:
                 continue
+        computed_rules = []
+        if detailed and settings.verify:
+            proposed, _ = _rule_explanations(question, [question], context)
+            computed_rules, _ = check_claims(Draft(status="partial", claims=proposed), context, question)
+            if computed_rules:
+                log("conditional_calculation", claims=[_claim_record(claim) for claim in computed_rules])
+                deterministic_partial = (computed_rules, context, requirements)
         if quote_only and traces and traces[-1].exact_references:
             excerpt_status, excerpts = exact_source_excerpts(question, context, traces[-1], context_rejections)
             if excerpts:
@@ -1232,15 +1515,23 @@ def answer_question(
                 break
         decision_start = perf_counter()
         if settings.verify and not quote_only:
-            rule_claims, rule_coverage = _rule_explanations(question, requirements, context)
-            if rule_claims:
+            rule_requirements = base_requirements if needs else requirements
+            rule_expected = set(range(1, len(rule_requirements) + 1))
+            rule_claims, rule_coverage = _rule_explanations(question, rule_requirements, context)
+            # A complete, source-matched action can resolve the original request even if the
+            # planner proposed more lookups. A partial threshold match still needs the planner.
+            if rule_claims and (not needs or (rule_coverage == rule_expected and all(
+                any(POINT_LINE.fullmatch(proof.quote) for proof in claim.evidence) for claim in rule_claims
+            ))):
                 verified, problems = check_claims(Draft(status="answered", claims=rule_claims), context, question)
                 log("monetary_rules", attempt=attempt + 1, proposed=[_claim_record(claim) for claim in rule_claims],
                     accepted=[_claim_record(claim) for claim in verified], rejected=problems,
+                    requirements=rule_requirements, covered=sorted(rule_coverage),
                     seconds=round(perf_counter() - decision_start, 4))
                 if not problems:
+                    requirements = rule_requirements
                     claims, covered = verified, rule_coverage
-                    status = "answered" if covered == expected else "partial"
+                    status = "answered" if covered == rule_expected else "partial"
                     model_context = _serialize(question, context)
                     checks.append("Đã đối chiếu hành vi, căn cứ và cận định lượng có trong nguồn.")
                     break
@@ -1259,9 +1550,39 @@ def answer_question(
             )
             instructions = ""
             span_context = context
+            rules_only = bool(attempt and needs and not partial and not detailed)
             scoped_summary = full_scope and not quote_only and bool(traces and traces[-1].exact_references)
             if interval:
                 instructions += f"\nĐiều kiện biên đã tính: {interval.text} ({interval.evidence[0].source})."
+            if detailed:
+                instructions += ("\nWrite the result for each numbered request as a factual sentence, not the "
+                                 "request label. For example: 'Use a large crate because the stated 12 kg exceeds "
+                                 "10 kg.' Keep supported rule facts when a later conclusion lacks evidence. "
+                                 "Apply rules only after checking conditions and exceptions. Cite the evidence for "
+                                 "each step of a dependent conclusion. State differing sourced facts separately "
+                                 "and preserve dates or versions that resolve apparent conflicts.")
+                if active_plan and active_plan.outputs:
+                    instructions += "\nRequested intents: " + " | ".join(
+                        f"{output.request} ({output.intent})" + (
+                            f" depends on {', '.join(str(step) for step in output.depends_on)}" if output.depends_on else ""
+                        ) for output in active_plan.outputs
+                    )
+                if computed_rules:
+                    instructions += "\nVerified numeric comparison. Use the cited passages to support any dependent result:\n" + (
+                        "\n".join(f"{claim.text} ({claim.evidence[0].source})" for claim in computed_rules)
+                    )
+            elif needs:
+                instructions += (
+                    "\nFor each lookup with evidence, make a document claim by copying the complete rule "
+                    "sentence from its cited line, including any condition. For example, keep 'Members "
+                    "under suspension cannot borrow devices.' This rule alone does not establish that the "
+                    "member is suspended. Apply the rules to the scenario in a separate inference claim, "
+                    "citing each necessary rule and quoting the user's premises. If the rule for applying a "
+                    "condition is missing, return the sourced rules alone and leave the final decision open."
+                )
+                candidates = [f"{i} {' '.join(need_context[lexical(task)][:2])}"
+                              for i, task in enumerate(requirements, 1) if i in need_slots]
+                instructions += "\nRanked source candidates for lookup requirements (verify each): " + " | ".join(candidates)
             if scoped_summary:
                 instructions += ("\nFirst identify the subject. Then summarize each numbered provision in order. "
                                  "Give its opening rule, conditions, consequences and all lettered items. "
@@ -1276,6 +1597,10 @@ def answer_question(
                     instructions += "\nSummarize only the remaining provisions shown in these excerpts."
             if attempt:
                 instructions += "\nRepair missing or rejected parts using the excerpts. Keep supported facts."
+                if rules_only:
+                    instructions += (" For this repair, state only supported document rules. Use each complete "
+                                     "cited rule sentence as written and keep its conditions. Leave the application "
+                                     "to this specific person unresolved.")
                 if repair_notes and active.num_ctx >= 4096:
                     instructions += "\nPrevious checks: " + "; ".join(repair_notes[:4])
                 log("generation_repair", attempt=attempt + 1, reasons=repair_notes)
@@ -1283,9 +1608,12 @@ def answer_question(
             model_context = prompt
             span_draft, response, truncated = structured(
                 client, active, SpanDraft, SPAN_PROMPT, prompt, audit=events, stage="generation",
-                output_format=SpanDraft.output_format(list(spans)) if scoped_summary and spans else None,
+                output_format=SpanDraft.output_format(list(spans)) if (scoped_summary or detailed) and spans else None,
             )
             draft = resolve_spans(span_draft, spans) if span_draft is not None else None
+            if rules_only and draft is not None:
+                draft = _restore_cited_rules(draft, span_context, 2 * len(needs))
+                log("rule_repair", attempt=attempt + 1, proposed=[_claim_record(claim) for claim in draft.claims])
         else:
             model_context = _serialize(question, context) + request_list
             draft, response, truncated = structured(
@@ -1297,6 +1625,9 @@ def answer_question(
         record(response, truncated)
         retry_output |= truncated
         log("draft", attempt=attempt + 1, draft=draft.model_dump(mode="json") if draft else None)
+        if computed_rules:
+            model_claims = draft.claims if draft is not None else []
+            draft = Draft(status="partial", claims=[*computed_rules, *model_claims])
         if draft is None:
             checks.append("Ollama kết thúc do giới hạn đầu ra/context." if truncated else "Đầu ra JSON không hợp lệ.")
             repair_notes = ["truncated output" if truncated else "malformed JSON"]
@@ -1315,9 +1646,9 @@ def answer_question(
                 covered = expected
                 break
             if attempt == 0 and claims:
-                partial = (claims, context, model_context, covered)
+                partial = (claims, context, model_context, covered, output_states)
             continue
-        if span_context is not context and partial:
+        if partial and (span_context is not context or detailed):
             retained = _retain_scope_claims(partial[0], partial[1], context)
             draft = Draft(status="answered", claims=[*retained, *draft.claims])
             log("merge_scope_repair", attempt=attempt + 1, retained=[_claim_record(claim) for claim in retained],
@@ -1346,7 +1677,7 @@ def answer_question(
                             })
         verification_start = perf_counter()
         before_checks = [_claim_record(claim) for claim in draft.claims]
-        claims, issues = check_claims(draft, context, question, interval)
+        claims, issues = check_claims(draft, context, question, interval, requirements if detailed else ())
         checks.extend(issues)
         repair_notes = issues.copy()
         log("deterministic_verification", attempt=attempt + 1, proposed=before_checks,
@@ -1358,6 +1689,11 @@ def answer_question(
             support_ids = {item.source for claim in claims for item in claim.evidence}
             # Send each cited quote and its surrounding passage, to verify local scope and negation.
             supported = {key: hit for key, hit in context.items() if key in support_ids}
+            if detailed:
+                scopes = {(hit.chunk.document_id, hit.chunk.heading_path) for hit in supported.values()}
+                adjacent = [(key, hit) for key, hit in context.items() if key not in support_ids and
+                            (hit.chunk.document_id, hit.chunk.heading_path) in scopes]
+                supported.update(adjacent[:2])
             review_claims = "\n\nCác nhận định cần kiểm chứng:\n" + "\n".join(
                 f"{number}. {claim.model_dump_json(exclude_defaults=True)}"
                 + (f"\nPhép tính đã kiểm tra: {claim._calculated.text}" if claim._calculated else "")
@@ -1367,15 +1703,29 @@ def answer_question(
             review_input = _serialize(question, supported) + review_requirements + review_claims
             if interval:
                 review_input += f"\nĐiều kiện biên đã tính từ nguồn: {interval.text}"
-            if _cost(REVIEW_PROMPT + review_input) > settings.num_ctx - 500:
+            review_prompt = REVIEW_PROMPT + REVIEW_BOOLEAN_TASK + REVIEW_END
+            if detailed:
+                review_prompt = REVIEW_PROMPT + REVIEW_END + APPLICABILITY_REVIEW
+                review_prompt += (" For task_N set state to answered for a complete result, partial for a supported "
+                                  "but incomplete result, missing_evidence when there is no usable answer, "
+                                  "or conflicting_evidence when sources conflict for the same scope. In claims list "
+                                  "the 1-based supported claim numbers that establish that result. Use [] if none.")
+            elif active_plan and any(output.intent in {"apply", "check_premise", "conflict"}
+                                     for output in active_plan.outputs):
+                review_prompt += APPLICABILITY_REVIEW
+            if needs:
+                review_prompt += (" Judge the original question and each lookup question separately. A lookup "
+                                  "is covered only by supported claims citing a rule that resolves it. Several "
+                                  "cited passages may jointly support the final inference.")
+            if _cost(review_prompt + review_input) > settings.num_ctx - 500:
                 locations = "\n".join(f"{key}: {_location(hit)} {' / '.join(hit.chunk.heading_path)}"
                                       for key, hit in supported.items())
                 review_input = question + review_requirements + "\n" + locations + review_claims
             claim_count = len(claims)
             review, response, truncated = structured(
-                client, settings, Review, REVIEW_PROMPT, review_input,
-                predict=192, auxiliary=True, audit=events, stage="semantic_review",
-                output_format=Review.output_format(len(claims), len(requirements)),
+                client, settings, Review, review_prompt, review_input,
+                predict=320 if detailed else 192, auxiliary=True, audit=events, stage="semantic_review",
+                output_format=Review.output_format(len(claims), len(requirements), detailed),
             )
             record(response, truncated)
             if review is None or (review.validated_slots and review.validated_slots != (claim_count, len(requirements))):
@@ -1387,21 +1737,98 @@ def answer_question(
                 status = "insufficient"
             else:
                 rejected = set(review.reject) & set(range(1, len(claims) + 1))
+                literal_rules = set()
+                literal_needs = set()
+                if rules_only:
+                    for number in rejected:
+                        rule = claims[number - 1]
+                        if review.reasons.get(number) != "invalid_reasoning" or rule.origin != "document":
+                            continue
+                        matched = {lexical(lookup) for lookup, anchor in trace.need_anchors.items() if anchor
+                                   and any(proof.quote == rule.text and contains_phrase(proof.quote, anchor)
+                                           and proof.source in need_context.get(lexical(lookup), ())
+                                           for proof in rule.evidence)}
+                        if matched:
+                            literal_rules.add(number)
+                            literal_needs.update(matched)
+                    rejected.difference_update(literal_rules)
                 rejected_claims = [
                     {"number": number, "reason": review.reasons.get(number, "semantic_review_reject"),
                      "claim": _claim_record(claim)}
                     for number, claim in enumerate(claims, 1) if number in rejected
                 ]
                 repair_notes.extend(f"claim {item['number']}: {item['reason']}" for item in rejected_claims)
-                claims = [claim for number, claim in enumerate(claims, 1) if number not in rejected]
+                approved = {number: claim for number, claim in enumerate(claims, 1) if number not in rejected}
+                claims = list(approved.values())
+                if detailed and partial:
+                    disqualified = {lexical(item["claim"]["text"]) for item in rejected_claims
+                                    if item["reason"] in {"invalid_reasoning", "wrong_scope", "contradicted"}}
+                    retained = [item for item in partial[0] if lexical(item.text) not in disqualified]
+                    if len(retained) < len(partial[0]):
+                        partial = (retained, *partial[1:3], set(), {}) if retained else None
+                deferred = []
+                verified_chain = False
                 if claims:
                     covered = set(review.covered or ()) & expected
                     if review.covered is None and len(expected) == 1 and review.complete and not rejected:
                         covered = expected
+                    if detailed:
+                        output_states = {item: review.task_states.get(pos, "missing_evidence")
+                                         for pos, item in enumerate(requirements, 1) if pos not in covered}
+                        if active_plan:
+                            for position, task in enumerate(requirements, 1):
+                                mapped = {n for n, output in enumerate(active_plan.outputs, 1)
+                                          if lexical(output.request) == lexical(task)}
+                                required_needs = [need for need in needs if need.output in mapped]
+                                linked = review.task_claims.get(position)
+                                cited = {proof.source for number, claim in approved.items()
+                                         if linked is None or number in linked for proof in claim.evidence}
+                                if position in covered and required_needs and not all(
+                                    cited.intersection(need_context[lexical(need.question)]) for need in required_needs
+                                ):
+                                    covered.discard(position)
+                                    output_states[task] = "partial"
+                                if position in covered and any(
+                                    earlier not in covered for output_index in mapped
+                                    for earlier in active_plan.outputs[output_index - 1].depends_on
+                                ):
+                                    covered.discard(position)
+                                    output_states[task] = "partial"
+                    elif needs:
+                        if literal_rules:
+                            covered.difference_update(need_slots)
+                            covered.update(i for i in need_slots if lexical(requirements[i - 1]) in literal_needs)
+                        cited_sources = {proof.source for claim in claims for proof in claim.evidence}
+                        covered.difference_update(i for i in need_slots
+                                                  if not cited_sources.intersection(need_context[lexical(requirements[i - 1])]))
+                        verified_chain = any(
+                            claim.origin == "inference" and claim.user_evidence
+                            and len({proof.quote for proof in claim.evidence}) >= 2
+                            and all({proof.source for proof in claim.evidence}.intersection(
+                                need_context[lexical(requirements[i - 1])]) for i in need_slots)
+                            for claim in claims
+                        )
+                        unresolved = (bool(need_slots - covered) or 1 not in covered
+                                      or (bool(trace.plan.given_facts) and not verified_chain))
+                        if len(base_requirements) == 1 and unresolved:
+                            covered.discard(1)
+                            deferred = [claim for claim in claims if (
+                                (claim.origin == "inference" and not claim._calculated)
+                                or (claim.origin == "document" and not any(
+                                    _canonical(claim.text).rstrip(".;") == _canonical(proof.quote).rstrip(".;")
+                                    for proof in claim.evidence
+                                ))
+                            )]
+                            claims = [claim for claim in claims if claim not in deferred]
+                            cited_sources = {proof.source for claim in claims for proof in claim.evidence}
+                            covered.difference_update(i for i in need_slots
+                                                      if not cited_sources.intersection(need_context[lexical(requirements[i - 1])]))
                 log("semantic_verification", attempt=attempt + 1, rejected=sorted(rejected), covered=sorted(covered),
-                    complete=review.complete, rejected_claims=rejected_claims,
+                    complete=review.complete, rejected_claims=rejected_claims, output_states=output_states,
+                    confirmed_literal_rules=sorted(literal_rules),
+                    deferred_claims=[_claim_record(claim) for claim in deferred],
                     accepted=[_claim_record(claim) for claim in claims])
-                if rejected or not review.complete or covered != expected or truncated:
+                if (rejected and not (verified_chain or detailed)) or not review.complete or covered != expected or truncated:
                     checks.append("Kiểm chứng ngữ nghĩa phát hiện phần thiếu bằng chứng hoặc chưa trả lời đủ.")
                     status = "partial"
                     if covered != expected:
@@ -1424,12 +1851,17 @@ def answer_question(
             break
         if attempt == 0 and claims:
             # Keep the verified partial answer if the second attempt cannot improve it.
-            partial = (claims, context, model_context, covered)
+            partial = (claims, context, model_context, covered, output_states)
     if partial and (not claims or (
         status != "answered" and (len(covered), len(claims)) < (len(partial[3]), len(partial[0]))
     )):
-        claims, context, model_context, covered = partial
+        claims, context, model_context, covered, output_states = partial
         status = "partial"
+    if not claims and deterministic_partial:
+        claims, context, requirements = deterministic_partial
+        covered = set()
+        status = "partial"
+        log("fallback", reason="verified_quantity_rule", claims=[_claim_record(claim) for claim in claims])
     if traces and (not claims or (quote_only and status not in {"excerpt", "excerpt-partial"})):
         fallback_start = perf_counter()
         excerpt_status, excerpts = exact_source_excerpts(

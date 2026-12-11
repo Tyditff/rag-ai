@@ -15,16 +15,19 @@ from unittest.mock import patch
 from benchmarks.benchmark_cases import CASES
 from rag.answer import (
     Claim, Draft, GenerationSettings, Quote, Review, answer_question, arithmetic_results, check_claims,
-    context_for, exact_source_excerpts, range_answer, render_answer, retrieve, semantic_location_excerpt,
+    context_for, exact_source_excerpts, question_requirements, range_answer, render_answer, retrieve, semantic_location_excerpt,
     semantic_scope_excerpts,
 )
 from rag.calculator import Calculation, Step, calculate, direct_calculations
 from rag.documents import KnowledgeBase, parse_file, source_from_blocks, source_from_text
 from rag.hierarchy import references
 from rag.html import extract_html
-from rag.query import Facets, QueryPlan, apply_facets, surface_plan
-from rag.retrieval import HybridIndex, IndexSettings, SearchFilters, SearchHit, SearchTrace, build_chunks, semantic_boundaries
-from rag.rules import monetary_decisions, monetary_value
+from rag.query import NUMBERS, Facets, Need, QueryPlan, RequestedOutput, ScopeEvidence, apply_facets, compound_question, surface_plan
+from rag.retrieval import (
+    HybridIndex, IndexSettings, SearchFilters, SearchHit, SearchTrace, build_chunks, requests_full_scope,
+    semantic_boundaries,
+)
+from rag.rules import inapplicable_range, monetary_decisions, monetary_value
 
 
 APP_PATH = Path(__file__).resolve().parents[1] / "rag" / "app.py"
@@ -120,6 +123,141 @@ def resources(text):
     return source, children, {f"S{i}": SearchHit(chunk) for i, chunk in enumerate(parents.values(), 1)}
 
 
+class TestQueryAnalysis(unittest.TestCase):
+    def test_numbers_distinguish_date_labels_and_quantities(self):
+        cases = (
+            ("Điều 5 năm 2020", ("5", "2020")),
+            ("Ngày 12 tháng 5 năm 2020", ("12", "5", "2020")),
+            ("Thời hạn là 5 ngày, 2 tháng hoặc 1 năm", ("5 ngày", "2 tháng", "1 năm")),
+            ("Từ 08:45, tối thiểu 3.5 điểm và 2 tín chỉ", ("08:45", "3.5 điểm", "2 tín chỉ")),
+            ("4 lần, 2 buổi, 500 VNĐ, 2kg, 10 km, 512 MB, 30k",
+             ("4 lần", "2 buổi", "500 VNĐ", "2kg", "10 km", "512 MB", "30k")),
+        )
+        for question, expected in cases:
+            with self.subTest(question=question):
+                self.assertEqual(tuple(NUMBERS.findall(question)), expected)
+                self.assertEqual(surface_plan(question).numbers, expected[:6])
+
+    def test_surface_scope_preserves_names_cohorts_and_decimals(self):
+        cases = (
+            ("Đối với sinh viên hệ chính quy khóa 22, nộp ở đâu?", "sinh viên hệ chính quy khóa 22"),
+            ("Đối với TS. Nguyễn, nộp ở đâu?", "TS. Nguyễn"),
+            ("Áp dụng với nhóm đạt 3.5 điểm, nộp ở đâu?", "nhóm đạt 3.5 điểm"),
+            ("Cho nhóm đạt 3,5 điểm, nộp ở đâu?", "nhóm đạt 3,5 điểm"),
+            ("Đối với đội xử lý báo cáo dữ liệu và nhân sự, nộp ở đâu?", "đội xử lý báo cáo dữ liệu"),
+            ("For the Northern Infrastructure Quality Assurance Review Team of support, where?",
+             "the Northern Infrastructure Quality Assurance Review Team"),
+        )
+        for question, expected in cases:
+            with self.subTest(question=question):
+                self.assertEqual(surface_plan(question).actors, (expected,))
+        for question in ("For example, read Atlas.", "For each user, check Atlas.", "Cho biết ở đâu?",
+                         "Với điều kiện được duyệt, nộp ở đâu?"):
+            with self.subTest(question=question):
+                self.assertEqual(surface_plan(question).actors, ())
+
+    def test_surface_quoted_entities_and_actors_deduplicate_by_words(self):
+        plan = surface_plan('Dành cho Sinh viên; dành cho sinh vien; dành cho đội kỹ thuật, so sánh «Atlas», ‘atlas’, “Pine” và "Cedar".')
+        self.assertEqual(plan.entities, ("Atlas", "Pine", "Cedar"))
+        self.assertEqual(plan.actors, ("Sinh viên", "đội kỹ thuật"))
+
+    def test_expansion_preserves_named_entity_and_number_across_languages(self):
+        question = "Đối với sinh viên hệ chính quy khóa 22, nộp hồ sơ «Atlas» trong 5 ngày làm việc ở đâu?"
+        surface = surface_plan(question)
+        english = "Where should cohort 22 full-time students submit Atlas applications within 5 business days?"
+        result = apply_facets(question, surface, Facets(conditions=["trong 5 ngày làm việc"],
+                                                        expansions=[english, english.replace("Atlas", "Cedar")]))
+        self.assertEqual(result.expansions, (english,))
+        self.assertEqual(result.actors, ("sinh viên hệ chính quy khóa 22",))
+        self.assertEqual(result.conditions, ("trong 5 ngày làm việc",))
+        for changed in (english.replace("5 business days", "5 weeks"), english.replace("5", "6"),
+                        english.replace("cohort 22 ", "")):
+            with self.subTest(changed=changed):
+                self.assertEqual(apply_facets(question, surface, Facets(expansions=[changed])).expansions, ())
+
+    def test_numeric_expansion_allows_a_date_reference_without_inventing_units(self):
+        question = "Điều 5 năm 2020 quy định gì?"
+        translated = "What does Article 5 of the 2020 rules say?"
+        result = apply_facets(question, surface_plan(question), Facets(expansions=[translated, "Rules for 5 days in 2020"]))
+        self.assertEqual(result.expansions, (translated,))
+        question = "Atlas áp dụng mức 2 tỷ đồng vào 08:30 thế nào?"
+        valid = "Atlas applies 2 billion VND at 08:30"
+        surface = surface_plan(question)
+        for invalid in (valid.replace("billion", "million"), valid.replace("08:30", "08.30")):
+            with self.subTest(invalid=invalid):
+                result = apply_facets(question, surface, Facets(entities=["atlas"], expansions=[valid, invalid]))
+                self.assertEqual(result.expansions, (valid,))
+
+    def test_model_alternatives_deduplicate_and_compound_gate(self):
+        question = "Cảm biến Atlas hoạt động thế nào?"
+        surface = surface_plan(question)
+        result = apply_facets(question, surface, Facets(
+            entities=["cảm biến Atlas", "CAM BIEN ATLAS"],
+            subqueries=["Cảm biến Atlas hoạt động ra sao"],
+            expansions=["CAM BIEN ATLAS  HOAT DONG THE NAO!!!", "Cách vận hành Atlas"],
+        ))
+        self.assertEqual(result.entities, ("cảm biến Atlas",))
+        self.assertEqual(result.subqueries, ())
+        self.assertEqual(result.expansions, ("Cách vận hành Atlas",))
+        result = apply_facets(question, surface_plan(question, ["Vai trò của cảm biến Atlas"]), Facets())
+        self.assertEqual(result.subqueries, ("Vai trò của cảm biến Atlas",))
+        for comparison in ("Atlas khác biệt với Pine thế nào?", "Atlas so với Pine?", "Atlas vs. Pine?",
+                           "Difference between Atlas and Pine?", "Giữa Atlas và Pine chọn bên nào?"):
+            with self.subTest(comparison=comparison):
+                self.assertTrue(compound_question(comparison))
+                result = apply_facets(comparison, surface_plan(comparison), Facets(subqueries=[
+                    "Điểm mạnh Atlas", "DIEM MANH   ATLAS!", "Điểm mạnh Pine",
+                ]))
+                self.assertEqual(result.subqueries, ("Điểm mạnh Atlas", "Điểm mạnh Pine"))
+
+    def test_schema_clips_excess_model_output_without_dropping_other_fields(self):
+        facets = Facets.model_validate_json(json.dumps({
+            "entities": ["Atlas", "Pine", "Cedar", "Aster", "Extra"],
+            "actors": ["operations", "audit", "finance", "control"],
+            "expansions": ["one", "two", "three"],
+            "actions": ["submit"],
+        }))
+        self.assertEqual(facets.entities, ["Atlas", "Pine", "Cedar", "Aster"])
+        self.assertEqual(facets.actors, ["operations", "audit", "finance"])
+        self.assertEqual(facets.expansions, ["one", "two"])
+        self.assertEqual(facets.actions, ["submit"])
+        quote = "External auditors in the financial control department " * 3
+        scope = ScopeEvidence.model_validate_json(json.dumps({"quote": quote, "label": "same"}))
+        self.assertEqual(scope.label, "same")
+        self.assertLessEqual(len(scope.quote), 96)
+        self.assertTrue(quote.startswith(scope.quote + " "))
+
+    def test_plan_separates_lookup_questions_from_stated_facts(self):
+        question = "SV nợ 2 học phần, GPA 1.8, có được xét học bổng không?"
+        scholarship = Need("Điều kiện xét học bổng của sinh viên?", "rule")
+        warning = Need("Ngưỡng GPA để xác định cảnh báo học vụ?", "condition")
+        plan = apply_facets(question, surface_plan(question), Facets(
+            entities=["học bổng"], given_facts=["nợ 2 học phần", "GPA 1.8", "GPA 2.0"],
+            needs=[scholarship, warning, Need("Có cảnh báo khi điểm là 1.8 không?", "condition")],
+            subqueries=[warning.question, "Tìm điều kiện điểm 9.0"],
+        ))
+        self.assertEqual(plan.given_facts, ("nợ 2 học phần", "GPA 1.8"))
+        self.assertEqual(plan.numbers, ("2", "1.8"))
+        self.assertEqual(plan.needs, (scholarship, warning))
+        self.assertEqual(plan.subqueries, (warning.question,))
+        fallback = apply_facets(question, surface_plan(question), Facets(
+            actions=["có được xét học bổng"], actors=["SV"], conditions=["nợ 2 học phần", "GPA 1.8"],
+        ))
+        self.assertEqual(fallback.given_facts, plan.given_facts)
+        self.assertEqual(fallback.needs, (
+            Need("SV có được xét học bổng", "rule"), Need("Quy định về SV nợ học phần và GPA", "condition"),
+        ))
+        repeated = apply_facets(question, surface_plan(question), Facets(
+            given_facts=["Sinh viên nợ 2 học phần", "Sinh viên có GPA 1.8"],
+            needs=[scholarship, Need("Sinh viên có nợ học phần không?", "condition")],
+        ))
+        self.assertEqual(repeated.given_facts, ("SV nợ 2 học phần", "GPA 1.8"))
+        self.assertEqual(repeated.needs, (scholarship, Need("Quy định về SV nợ học phần và GPA", "condition")))
+        for conditional in ("Nếu nghỉ có phép thì bù thế nào?", "Trường hợp đi muộn xử lý ra sao?",
+                            "Điều kiện học và dự thi là gì?", "Sau khi khóa tài khoản cần làm gì?"):
+            self.assertTrue(compound_question(conditional))
+
+
 class TestRetrievalAndVerification(unittest.TestCase):
     def test_query_analysis_preserves_explicit_scope_and_constraints(self):
         question = 'Đối với đội vận hành, làm gì khi cảm biến "Atlas" vượt 8 °C?'
@@ -141,7 +279,127 @@ class TestRetrievalAndVerification(unittest.TestCase):
             "Mức xử lý của thẻ Pine ở 2 tỷ đồng",
             "Mức xử lý của thẻ Cedar ở 3 tỷ đồng",
         ]))
-        self.assertEqual(comparisons.subqueries, ("Mức xử lý của thẻ Pine ở 2 tỷ đồng",))
+        self.assertEqual(comparisons.subqueries, ("Mức xử lý của thẻ Pine ở 2 tỷ đồng",
+                                                "Mức xử lý của thẻ Cedar ở 3 tỷ đồng"))
+
+    def test_compound_query_keeps_secondary_evidence_without_a_plan(self):
+        source = [
+            source_from_text("Học bổng", "# Điều kiện xét học bổng\nSinh viên bị cảnh báo học vụ sẽ bị loại.",
+                             document_id="scholarship"),
+            source_from_text("Học vụ", "# Cảnh báo học vụ\nSinh viên nợ 2 học phần và có GPA 1.8 thuộc diện cảnh báo.",
+                             document_id="warning"),
+        ]
+        client = SimpleNamespace(embed=lambda model, inputs, truncate:
+                                 SimpleNamespace(embeddings=[[1.0, 0.0] for _ in inputs]))
+        index = HybridIndex(source, IndexSettings(), client)
+        question = "SV nợ 2 học phần, GPA 1.8, có được xét học bổng không?"
+        trace = index.search(question, client, SearchFilters(), limit=2)
+        self.assertEqual(trace.plan.subqueries, ())
+        self.assertIn("xet hoc bong", trace.focus_anchor)
+        self.assertEqual({hit.chunk.document_id for hit in trace.hits}, {"scholarship", "warning"})
+        self.assertNotIn("different-topic-anchor", {item.reason for item in trace.rejections})
+
+    def test_multi_need_reserves_a_context_slot_before_global_fill(self):
+        source = [source_from_text("Học bổng", f"# Điều kiện xét học bổng\nQuy trình xét học bổng đợt {i}.",
+                                   document_id=f"scholarship-{i}") for i in range(5)]
+        source.append(source_from_text("Học vụ", "# Cảnh báo học vụ\nNgưỡng GPA dưới 2.0.", document_id="warning"))
+        client = SimpleNamespace(embed=lambda model, inputs, truncate:
+                                 SimpleNamespace(embeddings=[[1.0, 0.0] for _ in inputs]))
+        index = HybridIndex(source, IndexSettings(), client)
+        scholarship = Need("Điều kiện xét học bổng", "rule")
+        warning = Need("Quy định cảnh báo học vụ", "condition")
+        plan = QueryPlan(needs=(scholarship, warning), given_facts=("GPA 1.8",))
+        trace = index.search("GPA 1.8 có được xét học bổng không?", client, SearchFilters(), limit=2,
+                             plan=plan, candidate_k=2)
+        self.assertEqual(trace.queries, [scholarship.question, warning.question])
+        self.assertIn("xet hoc bong", trace.need_anchors[scholarship.question])
+        self.assertEqual(trace.need_anchors[warning.question], "canh bao hoc vu")
+        self.assertTrue(trace.hits[0].chunk.document_id.startswith("scholarship"))
+        self.assertEqual(trace.hits[1].chunk.document_id, "warning")
+        self.assertIn(trace.hits[1].chunk.chunk_id, trace.need_sources[warning.question])
+
+    def test_answer_connects_verified_needs_or_returns_the_supported_part(self):
+        scholarship = "Sinh viên đang bị cảnh báo học vụ không đủ điều kiện xét học bổng."
+        warning = "Sinh viên bị cảnh báo học vụ nếu nợ ít nhất 2 học phần và có GPA dưới 2.0."
+        question = "SV nợ 2 học phần, GPA 1.8, có được xét học bổng không?"
+        eligibility_need = "Điều kiện xét học bổng của sinh viên?"
+        warning_need = "Academic probation classification and GPA threshold?"
+
+        class Model:
+            def __init__(self, misstates_rule=False):
+                self.misstates_rule = misstates_rule
+                self.drafts = 0
+
+            def embed(self, model, inputs, truncate):
+                return SimpleNamespace(embeddings=[[1, 0] for _ in inputs])
+
+            def chat(self, **kwargs):
+                schema = kwargs["format"]
+                prompt = kwargs["messages"][-1]["content"]
+                if schema["title"] == "Facets":
+                    payload = {"given_facts": ["nợ 2 học phần", "GPA 1.8"], "needs": [
+                        {"question": eligibility_need, "role": "rule"},
+                        {"question": warning_need, "role": "condition"},
+                    ]}
+                elif schema["title"] == "Review":
+                    # Even an overconfident coverage verdict must have a cited source for each need.
+                    payload = {key: "supported" if key.startswith("claim_") else True for key in schema["required"]}
+                    if "claim_4" in payload:
+                        payload["claim_4"] = "wrong_scope"
+                    if self.misstates_rule:
+                        payload = {key: "invalid_reasoning" if key.startswith("claim_") else self.drafts > 1
+                                   for key in schema["required"]}
+                else:
+                    self.drafts += 1
+                    eligible_ref = next(line.split()[0] for line in prompt.splitlines() if line.endswith(scholarship))
+                    text = "Sinh viên không đủ điều kiện xét học bổng." if self.misstates_rule else scholarship
+                    payload = {"claims": [{"text": text, "refs": [eligible_ref]}]}
+                    warning_ref = next((line.split()[0] for line in prompt.splitlines() if line.endswith(warning)), None)
+                    if warning_ref:
+                        payload["claims"] += [{"text": warning, "refs": [warning_ref]}, {
+                            "text": "Theo dữ kiện câu hỏi, sinh viên thuộc diện cảnh báo và không đủ điều kiện xét học bổng.",
+                            "origin": "inference", "user_evidence": ["nợ 2 học phần", "GPA 1.8"],
+                            "refs": [eligible_ref, warning_ref],
+                        }, {
+                            "text": "Cảnh báo học vụ cũng quy định thủ tục nộp đơn.", "refs": [warning_ref],
+                        }]
+                    else:
+                        payload["claims"] += [{
+                            "text": "Theo dữ kiện câu hỏi, sinh viên không đủ điều kiện xét học bổng.",
+                            "origin": "inference", "user_evidence": ["GPA 1.8"], "refs": [eligible_ref],
+                        }, {
+                            "text": "GPA thấp làm sinh viên không đủ điều kiện xét học bổng.", "refs": [eligible_ref],
+                        }]
+                return SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)), done_reason="stop",
+                                       prompt_eval_count=40, eval_count=30)
+
+        for complete, misstates_rule in ((True, False), (False, False), (False, True)):
+            with self.subTest(complete=complete, misstates_rule=misstates_rule):
+                client = Model(misstates_rule)
+                docs = [source_from_text("Học bổng", "# Điều kiện xét học bổng\n" + scholarship,
+                                         document_id="scholarship")]
+                if complete:
+                    docs.append(source_from_text("Academic probation", warning, document_id="probation"))
+                index = HybridIndex(docs, IndexSettings(), client)
+                answer = answer_question(question, GenerationSettings(retrieval_mode="hybrid" if misstates_rule else "bm25"), client,
+                                         index=index, audit=True)
+                self.assertIn(scholarship, answer.text)
+                self.assertEqual(answer.traces[0].queries, [eligibility_need, warning_need])
+                if complete:
+                    self.assertEqual(answer.status, "answered")
+                    self.assertEqual(answer.missing_requirements, [])
+                    self.assertEqual(len(answer.claims[-1].evidence), 2)
+                    self.assertEqual(answer.claims[-1].origin, "inference")
+                    self.assertNotIn("thủ tục nộp đơn", answer.text)
+                else:
+                    self.assertEqual(answer.status, "partial")
+                    self.assertIn(warning_need, answer.missing_requirements)
+                    self.assertNotIn("Theo dữ kiện câu hỏi", answer.text)
+                    self.assertNotIn("GPA thấp", answer.text)
+                    if misstates_rule:
+                        self.assertTrue(any(event["stage"] == "rule_repair" for event in answer.audit))
+                        self.assertTrue(any(event.get("confirmed_literal_rules") for event in answer.audit))
+                        self.assertNotIn(eligibility_need, answer.missing_requirements)
 
     def test_scope_conflict_is_logged_and_removed_from_context(self):
         records = [
@@ -353,6 +611,24 @@ class TestGenerationRegression(unittest.TestCase):
         accepted, issues = check_claims(Draft(status="answered", claims=[wrong_point]), answer.context, question)
         self.assertEqual(accepted, [])
         self.assertIn("điểm trong dẫn chiếu", issues[0])
+
+        class Planner(Embed):
+            def chat(self, **kwargs):
+                if kwargs["format"]["title"] != "Facets":
+                    raise AssertionError("The cited action and threshold already resolve the original request")
+                return SimpleNamespace(message=SimpleNamespace(content=json.dumps({"needs": [
+                    {"question": "Hình phạt khi dùng sai dấu hợp đồng?", "role": "rule"},
+                    {"question": "Dùng sai dấu hợp đồng bị xử lý thế nào?", "role": "procedure"},
+                ]})), done_reason="stop", prompt_eval_count=40, eval_count=30)
+
+        planned = answer_question(question, GenerationSettings(), Planner(), index=index, audit=True)
+        self.assertEqual(len(planned.traces[0].plan.needs), 2)
+        self.assertEqual(planned.status, "answered")
+        self.assertEqual(planned.requirements, answer.requirements)
+        self.assertEqual(planned.missing_requirements, [])
+        self.assertIn("điểm c khoản 1 Điều 42", planned.text)
+        self.assertNotIn("Nộp bản chụp trái phép", planned.text)
+        self.assertEqual(planned.claims[0].evidence, answer.claims[0].evidence)
 
     def test_unquoted_identifier_cannot_pass_even_with_a_citation_to_a_similar_code(self):
         _, _, context = resources("Visitor badges start with OR-N.")
@@ -754,7 +1030,7 @@ class TestHTMLHierarchy(unittest.TestCase):
         self.assertEqual(unsupported.status, "insufficient")
 
     def test_full_article_keeps_source_order_without_replacing_a_summary_with_excerpts(self):
-        question = "Điều 23 quy định về tội gì? Trình bày đầy đủ các khoản."
+        question = "Điều 23 quy định về tội gì? Tóm tắt và trình bày đầy đủ các khoản."
         heading = "Điều 23. Tội sửa hồ sơ kiểm định"
         source = source_from_text(
             "Quy định giả lập", f"{heading}\n"
@@ -798,7 +1074,7 @@ class TestHTMLHierarchy(unittest.TestCase):
                 index = HybridIndex([source], IndexSettings(), client)
                 answer = answer_question(question, GenerationSettings(), client, index=index, audit=True)
                 self.assertEqual(answer.status, "insufficient" if truncated else "partial")
-                self.assertIn("Trình bày đầy đủ các khoản.", answer.missing_requirements)
+                self.assertIn("Tóm tắt và trình bày đầy đủ các khoản.", answer.missing_requirements)
                 self.assertEqual([hit.chunk.clause for hit in answer.context.values()], ["1", "2", "3", "4"])
                 self.assertEqual(len(answer.claims), 0 if truncated else 1)
                 self.assertNotIn("Trích nguyên văn", answer.text)
@@ -808,7 +1084,8 @@ class TestHTMLHierarchy(unittest.TestCase):
                     self.assertTrue(any("điểm a" in item and "mở đầu khoản 1" in item for item in missing))
                 quoted = answer_question("Trích nguyên văn Điều 23.", GenerationSettings(), client, index=index)
                 self.assertEqual(quoted.status, "excerpt")
-                self.assertEqual(len(quoted.claims), 4)
+                self.assertEqual("\n".join(claim.text for claim in quoted.claims),
+                                 "\n".join(passage.text for passage in source.passages))
                 for hit in answer.context.values():
                     self.assertIn(hit.chunk.body, quoted.text)
                 limits = client.review_formats[0]
@@ -850,7 +1127,7 @@ class TestHTMLHierarchy(unittest.TestCase):
 
         client = Model()
         index = HybridIndex([source], IndexSettings(), client)
-        answer = answer_question("Điều 31 quy định gì? Trình bày đầy đủ các khoản.",
+        answer = answer_question("Điều 31 quy định gì? Tóm tắt và trình bày đầy đủ các khoản.",
                                  GenerationSettings(), client, index=index, audit=True)
         self.assertEqual(answer.status, "answered")
         self.assertEqual(answer.missing_requirements, [])
@@ -858,6 +1135,197 @@ class TestHTMLHierarchy(unittest.TestCase):
         self.assertIn("giữ lạnh mẫu đối chứng", answer.text)
         self.assertNotIn("hộp chống ẩm", client.generation_prompts[1])
         self.assertIn("merge_scope_repair", [event["stage"] for event in answer.audit])
+
+
+class TestGeneralPurposePipeline(unittest.TestCase):
+    def test_planner_keeps_semantic_outputs_and_dependency_without_surface_trigger(self):
+        question = "A packet is sealed. Determine the handling class, identify its reviewer, and give the deadline."
+        self.assertFalse(compound_question(question))
+        self.assertEqual(len(question_requirements(question)), 3)
+        facets = Facets(
+            outputs=[RequestedOutput("handling class", "apply"), RequestedOutput("identify its reviewer", "lookup", (1, 3)),
+                     RequestedOutput("give the deadline", "time", (2,)),
+                     RequestedOutput("make up a delivery address", "lookup")],
+            given_facts=["packet is sealed", "packet weighs 8 kg"],
+            needs=[Need("Rules for handling sealed packets", "rule", 1),
+                   Need("Reviewer by handling class", "condition", 2),
+                   Need("Deadline by review queue", "procedure", 3)],
+        )
+        plan = apply_facets(question, surface_plan(question), facets)
+        self.assertEqual([output.depends_on for output in plan.outputs], [(), (1,), (2,)])
+        self.assertEqual([need.output for need in plan.needs], [1, 2, 3])
+        self.assertEqual(plan.given_facts, ("packet is sealed",))
+
+    def test_wrong_branch_is_removed_while_other_output_survives(self):
+        rule = "If shipment weight is from 1 kg to under 5 kg then a small crate is required."
+        reviewer = "Packing lead reviews all exceptions."
+        question = "Shipment weight is 8 kg. Determine whether a small crate applies, who reviews exceptions, and which counter receives returns."
+        self.assertTrue(inapplicable_range(question, "A small crate is required.", rule))
+        self.assertIsNone(inapplicable_range(question, rule, rule))
+        self.assertIsNone(inapplicable_range("Shipment weight is 3 kg.", "A small crate is required.", rule))
+        self.assertIsNone(inapplicable_range(question, "A small crate is not required.", rule))
+        source = source_from_text("Packing handbook", f"# Crates\n{rule}\n# Exceptions\n{reviewer}")
+
+        def chat(**kwargs):
+            schema = kwargs["format"]["title"]
+            if schema == "Facets":
+                payload = {"outputs": [
+                    {"request": "whether a small crate applies", "intent": "apply"},
+                    {"request": "who reviews exceptions", "intent": "lookup"},
+                    {"request": "which counter receives returns", "intent": "lookup"},
+                ], "needs": [
+                    {"question": "Small crate shipment weight limits", "role": "rule", "output": 1},
+                    {"question": "Who reviews packing exceptions", "role": "condition", "output": 2},
+                ], "given_facts": ["Shipment weight is 8 kg"]}
+            elif schema == "Review":
+                payload = {"claim_1": "supported",
+                           "task_1": {"state": "answered", "claims": []},
+                           "task_2": {"state": "answered", "claims": [1]},
+                           "task_3": {"state": "missing_evidence", "claims": []}}
+            else:
+                prompt = kwargs["messages"][-1]["content"]
+                first = next(line.split()[0] for line in prompt.splitlines() if line.endswith(rule))
+                second = next(line.split()[0] for line in prompt.splitlines() if line.endswith(reviewer))
+                payload = {"claims": [{"text": "A small crate is required.", "refs": [first]},
+                                      {"text": reviewer, "refs": [second]}]}
+            return SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)), done_reason="stop",
+                                   prompt_eval_count=80, eval_count=30)
+
+        client = SimpleNamespace(chat=chat, embed=lambda model, inputs, truncate:
+                                 SimpleNamespace(embeddings=[[1., 0.3] for _ in inputs]))
+        index = HybridIndex([source], IndexSettings(), client)
+        answer = answer_question(question, GenerationSettings(), client, index=index, audit=True)
+        self.assertEqual(answer.status, "partial")
+        self.assertEqual(answer.output_states["who reviews exceptions"], "answered")
+        self.assertEqual(answer.missing_requirements,
+                         ["whether a small crate applies", "which counter receives returns"])
+        self.assertIn(reviewer, answer.text)
+        self.assertNotIn("A small crate is required.", answer.text)
+        self.assertTrue(any("điều kiện định lượng" in check for check in answer.checks))
+
+    def test_units_and_structured_sources(self):
+        [conversion] = direct_calculations("Convert 2.5 kg to grams.")
+        self.assertEqual(conversion.result.output, "2500 g")
+        self.assertFalse(direct_calculations("Convert 2.5 kg to kilometers."))
+        [bytes_conversion] = direct_calculations("Đổi 2 MiB sang KiB.")
+        self.assertEqual(bytes_conversion.result.output, "2048 KiB")
+        body = "# Records\n- Add the owner.\n| ID | Path |\n```python\nif available:\n    save()\n```"
+        source = source_from_text("Runbook", body)
+        self.assertEqual([p.kind for p in source.passages], ["text", "list", "table", "code"])
+        self.assertIn("\n    save()\n", source.passages[-1].text)
+        parent, _ = build_chunks([source], IndexSettings())
+        self.assertTrue(any("\n    save()\n" in chunk.body for chunk in parent.values()))
+        html = extract_html(("<html><head><title>Runbook</title></head><body><main><h1>Runbook</h1>"
+                             "<p>Documentation for running the procedure and operating the sample safely.</p>"
+                             "<pre>if ready:\n    continue_work()</pre>"
+                             "<ul><li>Write the result.</li></ul>"
+                             "<table><tr><th>Result</th><td>Accepted</td></tr></table>"
+                             "</main></body></html>").encode())
+        self.assertTrue(any(block.kind == "code" and "\n    continue_work()" in block.text for block in html.blocks))
+        self.assertTrue(any(block.kind == "list" and block.text == "- Write the result." for block in html.blocks))
+
+    def test_independent_extraction_and_calculation_can_share_an_answer(self):
+        source = source_from_text("Runbook", "# 1. Setup\nOpen the intake log.\n# 2. Closing\nLock the cabinet.")
+        client = SimpleNamespace(embed=lambda model, inputs, truncate:
+                                 SimpleNamespace(embeddings=[[1., 0.3] for _ in inputs]))
+        index = HybridIndex([source], IndexSettings(), client)
+        answer = answer_question("Quote the full text of Section 1; 2 + 3.", GenerationSettings(), None, index=index)
+        self.assertEqual(answer.status, "answered")
+        self.assertIn("Open the intake log.", answer.text)
+        self.assertIn("2 + 3 = 5", answer.text)
+        self.assertNotIn("Lock the cabinet.", answer.text)
+
+    def test_alternative_threshold_uses_the_matching_rule_in_its_own_scope(self):
+        _, _, context = resources(
+            "# Hạn mức giao dịch cho thiết bị mẫu\n"
+            "Nếu có một trong các điều kiện sau thì áp dụng quy trình kiểm tra B:\n"
+            "- Tổng giao dịch lỗi 2.000.000 đồng trở lên.\n"
+            "- Giao dịch gửi từ điểm chưa xác minh."
+        )
+        question = "Thiết bị mẫu có tổng giao dịch lỗi 3 triệu đồng. Xác định quy trình kiểm tra."
+        [decision] = monetary_decisions(question, context)
+        self.assertEqual(decision.rule.outcome, "quy trình kiểm tra B")
+        self.assertFalse(monetary_decisions(question.replace("3 triệu", "1 triệu"), context))
+
+
+class TestFullSection(unittest.TestCase):
+    @staticmethod
+    def build_index(*sources):
+        client = SimpleNamespace(embed=lambda model, inputs, truncate:
+                                 SimpleNamespace(embeddings=[[1.0, 0.3] for _ in inputs]))
+        return HybridIndex(list(sources), IndexSettings(chunk_size=200, overlap=100), client)
+
+    def test_article_is_copied_from_original_passages(self):
+        source = source_from_text(
+            "Nội quy mẫu 12/2032/ABC", "Điều 22. Hồ sơ khởi tạo\n"
+            "1. Mẫu đối chứng được giữ ở **3.5°C**, trừ trường hợp [12].\n"
+            "a) Đánh dấu lô từ 600.000 đến dưới 1.200.000 đơn vị.\n"
+            "b) Nhập ngày hết hạn.\n"
+            "2. Trưởng ca đóng dấu.\n"
+            "3. Biên bản chuyển về kho.\n"
+            "4. Ghi ngoại lệ vào sổ.\n"
+            "Điều 23. Quy định khác\nVăn bản ngoài phạm vi.",
+            document_id="sample",
+        )
+        other = source_from_text("Nội quy cũ 11/2030/ABC", "Điều 22. Hủy hồ sơ\nHủy sau một năm.")
+        index = self.build_index(source, other)
+        question = "Điều 22 Nội quy mẫu số 12/2032/ABC nói về gì? Trình bày đầy đủ nội dung của từng khoản."
+        answer = answer_question(question, GenerationSettings(top_k=1), None, index=index, audit=True)
+        expected = [passage.text for passage in source.passages if passage.article == "22"]
+        self.assertEqual(answer.status, "excerpt")
+        self.assertEqual("\n".join(claim.text for claim in answer.claims), "\n".join(expected))
+        self.assertIn("**3.5°C**, trừ trường hợp [12]", answer.text)
+        self.assertNotIn("ngoài phạm vi", answer.text)
+        self.assertEqual([event["stage"] for event in answer.audit], ["answer_intent", "section_rendering", "final"])
+        self.assertEqual(answer.audit[1]["rendered_passages"], len(expected))
+        self.assertEqual(answer.audit[1]["expected_passages"], len(expected))
+        self.assertEqual(answer.model_context, "")
+        for other_question in ("Điều 22 liệt kê các điều kiện gì?", "Liệt kê các điểm chính của Điều 22."):
+            self.assertFalse(requests_full_scope(other_question))
+        ambiguous = answer_question("Trích toàn văn Điều 22.", GenerationSettings(), None, index=index)
+        self.assertEqual(ambiguous.status, "insufficient")
+        self.assertIn("nhiều phạm vi phù hợp", ambiguous.text)
+        filtered = answer_question("Trích toàn văn Điều 22.", GenerationSettings(), None, index=index,
+                                   filters=SearchFilters(document_ids=("sample",)))
+        self.assertEqual(filtered.text, answer.text)
+        partial = answer_question("Trích toàn văn Điều 22 và Điều 99.", GenerationSettings(), None, index=index,
+                                  filters=SearchFilters(document_ids=("sample",)))
+        self.assertEqual(partial.status, "excerpt-partial")
+        self.assertIn("điều 99", partial.text)
+
+    def test_long_chapter_is_complete_across_pages(self):
+        articles = [f"Article {number}. Sample {number}\n"
+                    + (f"Keep batch {number} sealed during the inspection. " * 225 if number == 3
+                       else f"Keep batch {number} sealed.") for number in range(1, 22)]
+        source = source_from_text("Laboratory manual", "\n".join([
+            "Chapter II. Lab work", "Section 2.1. Inspect equipment", *articles,
+            "Chapter III. Closing", "Inspect every lock.",
+        ]))
+        index = self.build_index(source)
+        answer = answer_question("Show the full text of Chapter II.", GenerationSettings(top_k=1, num_ctx=2048),
+                                 None, index=index, audit=True)
+        originals = [p.text for p in source.passages if p.chapter == "II"]
+        self.assertEqual(answer.status, "excerpt")
+        self.assertEqual("\n".join(claim.text for claim in answer.claims), "\n".join(originals))
+        self.assertEqual("".join(answer.section_pages), answer.text)
+        self.assertGreater(len(answer.section_pages), 1)
+        self.assertTrue(all(len(page) <= 6000 for page in answer.section_pages))
+        self.assertFalse(answer.truncated)
+        section = answer_question("Show Section 2.1 in full.", GenerationSettings(), None, index=index)
+        self.assertEqual(section.status, "excerpt")
+        self.assertEqual("\n".join(claim.text for claim in section.claims), "\n".join(originals[1:]))
+
+    def test_unnumbered_markdown_section_keeps_nested_headings(self):
+        source = source_from_text("Handbook", "# Operating guide\n## Delivery checklist\n"
+                                 "Keep the invoice.\n### Exceptions\nAllow a backup invoice.\n"
+                                 "## Closing checklist\nArchive the files.")
+        index = self.build_index(source)
+        answer = answer_question('Provide the full contents of section "Delivery checklist".',
+                                 GenerationSettings(), None, index=index)
+        self.assertEqual(answer.status, "excerpt")
+        self.assertEqual("\n".join(claim.text for claim in answer.claims),
+                         "Delivery checklist\nKeep the invoice.\nExceptions\nAllow a backup invoice.")
+
 
 @unittest.skipUnless(os.getenv("RAG_RUN_INTEGRATION") == "1", "requires a running local Ollama")
 class TestStreamlitIntegration(unittest.TestCase):

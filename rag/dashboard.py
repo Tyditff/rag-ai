@@ -244,12 +244,25 @@ def filter_controls(documents) -> SearchFilters:
 
 def display_answer(result, debug, key, question):
     st.caption(result.model)
-    st.text(result.text.replace("**", ""))
+    answer_key = key
+    shown_sources = result.context
+    if len(result.section_pages) > 1:
+        page_count = len(result.section_pages)
+        st.caption(f"Nội dung trích xuất được chia thành {page_count} phần.")
+        page = st.selectbox("Phần", range(1, page_count + 1), key=f"{answer_key}-section-page")
+        page_text = result.section_pages[page - 1]
+        st.text(page_text)
+        st.download_button("Tải toàn bộ nội dung trích xuất", result.text, file_name="trich-xuat.txt",
+                           mime="text/plain", key=f"{answer_key}-section-download")
+        visible = set(re.findall(r"\[Nguồn (S\d+)\]", page_text))
+        shown_sources = {source: hit for source, hit in result.context.items() if source in visible}
+    else:
+        st.text(result.text if result.section_pages else result.text.replace("**", ""))
     cited = {quote.source for claim in result.claims for quote in claim.evidence}
     preview = set(list(result.context)[:2]) if result.status == "insufficient" else set()
     if any(trace.exact_references for trace in result.traces):
         preview.update(result.context)
-    for key, hit in result.context.items():
+    for key, hit in shown_sources.items():
         if key not in (cited | preview) and not debug:
             continue
         chunk = hit.chunk
@@ -290,6 +303,7 @@ def display_answer(result, debug, key, question):
                     "candidate_stages": {name: [diagnostic(position, hit) for position, hit in enumerate(hits, 1)]
                                          for name, hits in trace.stages.items()},
                     "exact": trace.exact_references, "missing": trace.missing_references,
+                    "need_anchors": trace.need_anchors, "need_sources": trace.need_sources,
                     "expansion_omitted": trace.expansion_omitted,
                     "rejected": [asdict(item) for item in trace.rejections],
                     "hits": [
@@ -305,6 +319,7 @@ def display_answer(result, debug, key, question):
                 "context": result.model_context,
                 "verification": result.checks, "status": result.status,
                 "requirements": result.requirements, "missing_requirements": result.missing_requirements,
+                "output_states": result.output_states,
                 "context_rejections": [asdict(item) for item in result.context_rejections],
                 "tokens": {"input": result.input_tokens, "output": result.output_tokens},
                 "truncated": result.truncated, "seconds": result.seconds,
@@ -326,7 +341,7 @@ def display_answer(result, debug, key, question):
                 st.download_button(
                     "Tải trace RAG",
                     json.dumps({**details, "events": events}, ensure_ascii=False, indent=2),
-                    file_name="rag_trace.json", mime="application/json", key=key,
+                    file_name="rag_trace.json", mime="application/json", key=f"{answer_key}-trace",
                 )
 
 

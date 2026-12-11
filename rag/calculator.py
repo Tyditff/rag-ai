@@ -30,10 +30,26 @@ DIRECT_EXPRESSION = re.compile(
 )
 OPERATORS = {"+": "+", "-": "−", "*": "×", "/": "÷",
              "time_add": "+", "time_subtract": "−", "time_difference": "−"}
+UNIT_DEFINITIONS = {
+    "length": (("mm", "1/1000", "milimét"), ("cm", "1/100", "centimét"),
+               ("m", "1", "meter meters metre metres mét"), ("km", "1000", "kilometer kilometers kilômét")),
+    "mass": (("mg", "1/1000", "milligram milligrams miligam"),
+             ("g", "1", "gram grams gam"), ("kg", "1000", "kilogram kilograms kilôgam")),
+    "time": (("s", "1", "sec second seconds giây"), ("min", "60", "minute minutes phút"),
+             ("h", "3600", "hr hour hours giờ"), ("d", "86400", "day days ngày")),
+    "volume": (("mL", "1/1000", "milliliter milliliters mililít"), ("L", "1", "liter liters litre litres lít")),
+    "storage": (("B", "1", "byte bytes"), ("KB", "1000", ""), ("MB", "1000000", ""), ("GB", "1000000000", ""),
+                ("KiB", "1024", ""), ("MiB", "1048576", ""), ("GiB", "1073741824", "")),
+}
+UNITS = {alias.casefold(): (dimension, symbol, Fraction(factor))
+         for dimension, definitions in UNIT_DEFINITIONS.items() for symbol, factor, aliases in definitions
+         for alias in (symbol, *aliases.split())}
+UNIT_NAMES = "|".join(sorted(map(re.escape, UNITS), key=len, reverse=True))
+UNIT_QUANTITY = re.compile(rf"(?<![\w.,])(-?{NUMBER})\s*({UNIT_NAMES})(?!\w)", re.I)
 
 
 class Step(BaseModel):
-    op: Literal["+", "-", "*", "/", "time_add", "time_subtract", "time_difference"]
+    op: Literal["+", "-", "*", "/", "time_add", "time_subtract", "time_difference", "convert"]
     left: str = Field(min_length=1, max_length=64)
     right: str = Field(min_length=1, max_length=64)
 
@@ -53,8 +69,14 @@ class Duration:
 
 
 @dataclass(frozen=True)
+class Quantity:
+    amount: Fraction
+    unit: str
+
+
+@dataclass(frozen=True)
 class CalculationResult:
-    value: Fraction | Clock | Duration
+    value: Fraction | Clock | Duration | Quantity
     equations: tuple[str, ...]
     clocks: frozenset[int]
 
@@ -83,6 +105,11 @@ def decimal_number(value: str) -> Decimal:
 
 def clock_mentions(text: str) -> set[str]:
     return {match.group().zfill(5) for match in CLOCK_MENTION.finditer(text)}
+
+
+def unit_quantities(text: str) -> set[Quantity]:
+    return {Quantity(Fraction(decimal_number(number)), UNITS[unit.casefold()][1])
+            for number, unit in UNIT_QUANTITY.findall(text)}
 
 
 def relative_time_calculation(question: str, quotes: list[str]) -> tuple[Calculation, str] | None:
@@ -119,13 +146,15 @@ def _literal(text: str) -> Fraction | Clock | Duration:
     raise ValueError("Unsupported calculator operand")
 
 
-def _format(value: Fraction | Clock | Duration) -> str:
+def _format(value: Fraction | Clock | Duration | Quantity) -> str:
     if isinstance(value, Clock):
         days, minute = divmod(value.minutes, 1440)
         hour, minute = divmod(minute, 60)
         return f"{hour:02}:{minute:02}" + (f" ({days:+d} d)" if days else "")
     if isinstance(value, Duration):
         return f"{value.minutes} min"
+    if isinstance(value, Quantity):
+        return f"{_format(value.amount)} {value.unit}"
     if value.denominator == 1:
         return str(value.numerator)
     digits = Decimal(value.numerator) / Decimal(value.denominator)
@@ -158,6 +187,10 @@ def calculate(calculation: Calculation, evidence: list[str] | tuple[str, ...]) -
     clocks = set()
     normalized = [" ".join(item.casefold().split()) for item in evidence]
 
+    def cited(text: str) -> bool:
+        pattern = rf"(?<![\w.,:+−-]){re.escape(text)}(?![\w:]|[.,]\d)"
+        return any(re.search(pattern, item) for item in normalized)
+
     def operand(text: str, *, duration: bool = False) -> Fraction | Clock | Duration:
         text = " ".join(text.casefold().split())
         if re.fullmatch(r"\$[1-6]", text):
@@ -173,13 +206,27 @@ def calculate(calculation: Calculation, evidence: list[str] | tuple[str, ...]) -
             if len(amounts) != 1:
                 raise ValueError("Calculator duration has no unique unit in evidence")
             return amounts.pop()
-        pattern = rf"(?<![\w.,:+−-]){re.escape(text)}(?![\w:]|[.,]\d)"
-        if not any(re.search(pattern, item) for item in normalized):
+        if not cited(text):
             raise ValueError("Calculator operand is missing from evidence")
         return _literal(text)
 
     try:
         for step in calculation.steps:
+            if step.op == "convert":
+                amount = " ".join(step.left.casefold().split())
+                target = step.right.strip().casefold()
+                match = UNIT_QUANTITY.fullmatch(amount)
+                if not match or target not in UNITS or not cited(amount) or not cited(target):
+                    return None
+                dimension, unit, factor = UNITS[match[2].casefold()]
+                target_dimension, target_unit, target_factor = UNITS[target]
+                if dimension != target_dimension:
+                    return None
+                initial = Quantity(Fraction(decimal_number(match[1])), unit)
+                value = Quantity(initial.amount * factor / target_factor, target_unit)
+                values.append(value)
+                equations.append(f"{_format(initial)} = {_format(value)}")
+                continue
             left = operand(step.left)
             right = operand(step.right, duration=step.op in {"time_add", "time_subtract"})
             value = _apply(step.op, left, right)
@@ -198,6 +245,12 @@ def direct_calculations(question: str) -> list[DirectCalculation]:
     parts = [part.strip() for part in re.split(r"[?;\n]+", question.strip(" .!?;\n")) if part.strip()]
     expressions = []
     for part in parts:
+        if conversion := re.fullmatch(
+            rf"(?:convert|đổi|quy đổi)\s+(-?{NUMBER}\s*(?:{UNIT_NAMES}))\s+(?:to|sang|ra)\s+({UNIT_NAMES})",
+            part, re.I,
+        ):
+            expressions.append(("", part, "", conversion[1], "convert", conversion[2]))
+            continue
         match = DIRECT_EXPRESSION.fullmatch(part)
         if not match:
             break
