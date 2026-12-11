@@ -1,0 +1,663 @@
+{
+  "source": {
+    "url": "https://luatvietnam.vn/hinh-su/bo-luat-hinh-su-2026-so-36-2026-qh16-459101-d1.html",
+    "content_type": "text/html; charset=utf-8",
+    "sha256": "c3cd6ad44519f4380e74f1cf7c0cbcee1bdb0a0f943b9762884d50cc303ae3cd",
+    "bytes": 6992768
+  },
+  "model": "llama3.1:latest",
+  "embedding": "embeddinggemma:latest",
+  "before": {
+    "parsing": {
+      "raw_bytes": 6992768,
+      "raw_main_chars": 9112,
+      "extracted_chars": 667183,
+      "parsed_passages": 12248,
+      "articles": 420,
+      "parents": 4710,
+      "children": 4822,
+      "heading_only_detected": 16,
+      "noise_markup_occurrences": 4918,
+      "article_190_parsed_passages": 3,
+      "article_190_clauses": [
+        "1"
+      ],
+      "article_190_parents": 2,
+      "article_190_heading_only_parents": 0
+    },
+    "retrieval_replay": [
+      {
+        "case": "article",
+        "ranked": [
+          {
+            "article": "190",
+            "clause": null,
+            "noise_matches": 1
+          },
+          {
+            "article": "190",
+            "clause": "1",
+            "noise_matches": 0
+          },
+          {
+            "article": null,
+            "clause": null,
+            "noise_matches": 4
+          },
+          {
+            "article": "191",
+            "clause": null,
+            "noise_matches": 0
+          },
+          {
+            "article": null,
+            "clause": null,
+            "noise_matches": 4
+          },
+          {
+            "article": "192",
+            "clause": null,
+            "noise_matches": 2
+          }
+        ]
+      },
+      {
+        "case": "clause",
+        "ranked": [
+          {
+            "article": "190",
+            "clause": null,
+            "noise_matches": 1
+          },
+          {
+            "article": "190",
+            "clause": "1",
+            "noise_matches": 0
+          },
+          {
+            "article": "194",
+            "clause": null,
+            "noise_matches": 1
+          },
+          {
+            "article": "194",
+            "clause": "2",
+            "noise_matches": 1
+          },
+          {
+            "article": "194",
+            "clause": "2",
+            "noise_matches": 1
+          },
+          {
+            "article": "191",
+            "clause": null,
+            "noise_matches": 0
+          }
+        ]
+      },
+      {
+        "case": "semantic",
+        "ranked": [
+          {
+            "article": "157",
+            "clause": null,
+            "noise_matches": 6
+          },
+          {
+            "article": "190",
+            "clause": null,
+            "noise_matches": 1
+          },
+          {
+            "article": "190",
+            "clause": "1",
+            "noise_matches": 0
+          },
+          {
+            "article": null,
+            "clause": null,
+            "noise_matches": 0
+          },
+          {
+            "article": "195",
+            "clause": "4",
+            "noise_matches": 0
+          },
+          {
+            "article": "195",
+            "clause": null,
+            "noise_matches": 1
+          }
+        ]
+      },
+      {
+        "case": "multiple",
+        "ranked": [
+          {
+            "article": "190",
+            "clause": null,
+            "noise_matches": 1
+          },
+          {
+            "article": "191",
+            "clause": null,
+            "noise_matches": 0
+          },
+          {
+            "article": "190",
+            "clause": "1",
+            "noise_matches": 0
+          },
+          {
+            "article": "191",
+            "clause": null,
+            "noise_matches": 1
+          },
+          {
+            "article": null,
+            "clause": null,
+            "noise_matches": 4
+          },
+          {
+            "article": null,
+            "clause": null,
+            "noise_matches": 4
+          }
+        ]
+      }
+    ]
+  },
+  "after": {
+    "parsing": {
+      "extracted_chars": 579511,
+      "parsed_passages": 5061,
+      "articles": 417,
+      "parents": 4520,
+      "children": 4559,
+      "heading_only_vectors": 0,
+      "interface_labels_in_parsed": 0,
+      "article_190_parsed_passages": 19,
+      "article_190_clauses": [
+        "1",
+        "2",
+        "3",
+        "4"
+      ],
+      "article_190_parents": 18,
+      "html": {
+        "root": ".the-document-body",
+        "removed": {
+          "interface-selector": 14694
+        },
+        "declared_articles": 417,
+        "observed_articles": 417
+      },
+      "rejected_build": {
+        "heading-only": 453
+      }
+    },
+    "retrieval": [
+      {
+        "case": "article",
+        "status": "excerpt",
+        "ranked": [
+          {
+            "id": "afceeb0981c747e0b1306d5d9f7425227fe6d4454ed6c9850f9c859a42256d25",
+            "parent_id": "81f0e619fe7c6f167cd92cdedac060928b6420245beeada9fe3c789da62b9aa4",
+            "child_count": 6,
+            "article": "190",
+            "clause": "1",
+            "point": null,
+            "source_location": "HTML #demuc5212907, khối 1852 – HTML #demuc5212912, khối 1857",
+            "characters": 890,
+            "expansion": "exact · điều 190 · article",
+            "noise_matches": 0
+          },
+          {
+            "id": "caa3e35e770f38bcf870cdffcb8feeff6fd20d9a42a41f8ce34fa901b10ff16b",
+            "parent_id": "041888b2fd089f450bd6f66f345527a06ff3ccb10ca2e393a842a3ea14218794",
+            "child_count": 6,
+            "article": "190",
+            "clause": "2",
+            "point": null,
+            "source_location": "HTML #demuc5212913, khối 1858 – HTML #demuc5212918, khối 1863",
+            "characters": 401,
+            "expansion": "exact · điều 190 · article",
+            "noise_matches": 0
+          },
+          {
+            "id": "cf90e476e620c3025d22f93ede3fc30599631300fd541508269af0d4aeada856",
+            "parent_id": "3cc50a5f08e2360ce32a072cbe5b0526842caef7fc512f33ed1f150ec1c65b6d",
+            "child_count": 1,
+            "article": "190",
+            "clause": "3",
+            "point": null,
+            "source_location": "HTML #demuc5212919, khối 1864",
+            "characters": 249,
+            "expansion": "exact · điều 190 · article",
+            "noise_matches": 0
+          },
+          {
+            "id": "9a8333ce8c8717b55778da8517d7e026a36e73086eba3f6cc4537cfc421c5a5f",
+            "parent_id": "d49f8ec163ceef5a5b78d4e1eafa9dc8e8ca2ac9fa241394f5b93aa8c5ccb1a9",
+            "child_count": 5,
+            "article": "190",
+            "clause": "4",
+            "point": null,
+            "source_location": "HTML #demuc5212920, khối 1865 – HTML #demuc5212924, khối 1869",
+            "characters": 644,
+            "expansion": "exact · điều 190 · article",
+            "noise_matches": 0
+          }
+        ],
+        "latency": 4.997,
+        "context_chars": 2662,
+        "claims": 4,
+        "context_articles": [
+          "190"
+        ],
+        "attempts": [
+          {
+            "refs": [
+              "điều 190"
+            ],
+            "missing": [],
+            "rejections": 0,
+            "scope_omitted": 0
+          },
+          {
+            "refs": [
+              "điều 190"
+            ],
+            "missing": [],
+            "rejections": 0,
+            "scope_omitted": 0
+          }
+        ],
+        "discard_reasons": {},
+        "validation": [
+          "Kiểm chứng ngữ nghĩa phát hiện phần thiếu bằng chứng hoặc chưa trả lời đủ.",
+          "Kiểm chứng ngữ nghĩa phát hiện phần thiếu bằng chứng hoặc chưa trả lời đủ.",
+          "Model chưa xác minh được bản diễn giải; đã trả nguyên văn đúng phạm vi metadata."
+        ]
+      },
+      {
+        "case": "clause",
+        "status": "excerpt",
+        "ranked": [
+          {
+            "id": "caa3e35e770f38bcf870cdffcb8feeff6fd20d9a42a41f8ce34fa901b10ff16b",
+            "parent_id": "041888b2fd089f450bd6f66f345527a06ff3ccb10ca2e393a842a3ea14218794",
+            "child_count": 6,
+            "article": "190",
+            "clause": "2",
+            "point": null,
+            "source_location": "HTML #demuc5212913, khối 1858 – HTML #demuc5212918, khối 1863",
+            "characters": 401,
+            "expansion": "exact · điều 190 / khoản 2 · clause",
+            "noise_matches": 0
+          }
+        ],
+        "latency": 5.5,
+        "context_chars": 640,
+        "claims": 1,
+        "context_articles": [
+          "190"
+        ],
+        "attempts": [
+          {
+            "refs": [
+              "điều 190 / khoản 2"
+            ],
+            "missing": [],
+            "rejections": 0,
+            "scope_omitted": 0
+          },
+          {
+            "refs": [
+              "điều 190 / khoản 2"
+            ],
+            "missing": [],
+            "rejections": 0,
+            "scope_omitted": 0
+          }
+        ],
+        "discard_reasons": {},
+        "validation": [
+          "Kiểm chứng ngữ nghĩa phát hiện phần thiếu bằng chứng hoặc chưa trả lời đủ.",
+          "Nhận định 1: số liệu, đơn vị hoặc vị trí không khớp nguồn.",
+          "Model chưa xác minh được bản diễn giải; đã trả nguyên văn đúng phạm vi metadata."
+        ]
+      },
+      {
+        "case": "multiple",
+        "status": "excerpt",
+        "ranked": [
+          {
+            "id": "afceeb0981c747e0b1306d5d9f7425227fe6d4454ed6c9850f9c859a42256d25",
+            "parent_id": "81f0e619fe7c6f167cd92cdedac060928b6420245beeada9fe3c789da62b9aa4",
+            "child_count": 6,
+            "article": "190",
+            "clause": "1",
+            "point": null,
+            "source_location": "HTML #demuc5212907, khối 1852 – HTML #demuc5212912, khối 1857",
+            "characters": 890,
+            "expansion": "exact · điều 190 · article",
+            "noise_matches": 0
+          },
+          {
+            "id": "cd94f8d34eb46c2d48a472b7f329a8ea4001c1501721a197901a96e3c610ffbd",
+            "parent_id": "0d9d0f5f3d186dd9e4a7a4320f1ba3269311a226cf58a0e10e3b860658c1e465",
+            "child_count": 1,
+            "article": "191",
+            "clause": "1",
+            "point": null,
+            "source_location": "HTML #demuc5212926, khối 1871",
+            "characters": 172,
+            "expansion": "exact · điều 191 · article",
+            "noise_matches": 0
+          },
+          {
+            "id": "caa3e35e770f38bcf870cdffcb8feeff6fd20d9a42a41f8ce34fa901b10ff16b",
+            "parent_id": "041888b2fd089f450bd6f66f345527a06ff3ccb10ca2e393a842a3ea14218794",
+            "child_count": 6,
+            "article": "190",
+            "clause": "2",
+            "point": null,
+            "source_location": "HTML #demuc5212913, khối 1858 – HTML #demuc5212918, khối 1863",
+            "characters": 401,
+            "expansion": "exact · điều 190 · article",
+            "noise_matches": 0
+          },
+          {
+            "id": "3e37c715a3fa6aad92df025d6cdf7c671252615dc2d0b5ad35302fa78c4ee29f",
+            "parent_id": "20b9b2a13a857fc31d405d094884c98686528d34468a93135e400f90d9cbfc3b",
+            "child_count": 1,
+            "article": "191",
+            "clause": "2",
+            "point": null,
+            "source_location": "HTML #demuc5212927, khối 1872",
+            "characters": 206,
+            "expansion": "exact · điều 191 · article",
+            "noise_matches": 0
+          },
+          {
+            "id": "cf90e476e620c3025d22f93ede3fc30599631300fd541508269af0d4aeada856",
+            "parent_id": "3cc50a5f08e2360ce32a072cbe5b0526842caef7fc512f33ed1f150ec1c65b6d",
+            "child_count": 1,
+            "article": "190",
+            "clause": "3",
+            "point": null,
+            "source_location": "HTML #demuc5212919, khối 1864",
+            "characters": 249,
+            "expansion": "exact · điều 190 · article",
+            "noise_matches": 0
+          },
+          {
+            "id": "60fccf7d6bda657b51048b75214d9af931fc07774615ca477034aa7272314253",
+            "parent_id": "08e5ca013d2775d6c21eb9bf4899f4e238ce8e280a827a6d019c43ed10d4f230",
+            "child_count": 1,
+            "article": "191",
+            "clause": "3",
+            "point": null,
+            "source_location": "HTML #demuc5212928, khối 1873",
+            "characters": 205,
+            "expansion": "exact · điều 191 · article",
+            "noise_matches": 0
+          },
+          {
+            "id": "9a8333ce8c8717b55778da8517d7e026a36e73086eba3f6cc4537cfc421c5a5f",
+            "parent_id": "d49f8ec163ceef5a5b78d4e1eafa9dc8e8ca2ac9fa241394f5b93aa8c5ccb1a9",
+            "child_count": 5,
+            "article": "190",
+            "clause": "4",
+            "point": null,
+            "source_location": "HTML #demuc5212920, khối 1865 – HTML #demuc5212924, khối 1869",
+            "characters": 644,
+            "expansion": "exact · điều 190 · article",
+            "noise_matches": 0
+          },
+          {
+            "id": "ba31e27b4c0760cd19197c530b7b8344a4ea2e32279a3af4bd019cd4aa85ffe9",
+            "parent_id": "16ce3e4c29a87b6158f12ced25153a9d2e424eee13cc120b5e5d2aef997f5159",
+            "child_count": 1,
+            "article": "191",
+            "clause": "4",
+            "point": null,
+            "source_location": "HTML #demuc5212929, khối 1874",
+            "characters": 180,
+            "expansion": "exact · điều 191 · article",
+            "noise_matches": 0
+          },
+          {
+            "id": "9fee71958562fdd3820e44b21377e8d10fd8e3db0d4d1d13582c779c663bcba9",
+            "parent_id": "359c87b89a134798ea0474fe9cad33c20dac68990f5e89573d9982dc551cd682",
+            "child_count": 1,
+            "article": "191",
+            "clause": "5",
+            "point": null,
+            "source_location": "HTML #demuc5212930, khối 1875",
+            "characters": 194,
+            "expansion": "exact · điều 191 · article",
+            "noise_matches": 0
+          }
+        ],
+        "latency": 3.778,
+        "context_chars": 3901,
+        "claims": 9,
+        "context_articles": [
+          "190",
+          "191"
+        ],
+        "attempts": [
+          {
+            "refs": [
+              "điều 190",
+              "điều 191"
+            ],
+            "missing": [],
+            "rejections": 0,
+            "scope_omitted": 0
+          },
+          {
+            "refs": [
+              "điều 190",
+              "điều 191"
+            ],
+            "missing": [],
+            "rejections": 0,
+            "scope_omitted": 0
+          }
+        ],
+        "discard_reasons": {},
+        "validation": [
+          "Kiểm chứng ngữ nghĩa phát hiện phần thiếu bằng chứng hoặc chưa trả lời đủ.",
+          "Kiểm chứng ngữ nghĩa phát hiện phần thiếu bằng chứng hoặc chưa trả lời đủ.",
+          "Model chưa xác minh được bản diễn giải; đã trả nguyên văn đúng phạm vi metadata."
+        ]
+      },
+      {
+        "case": "semantic",
+        "status": "excerpt",
+        "ranked": [
+          {
+            "id": "afceeb0981c747e0b1306d5d9f7425227fe6d4454ed6c9850f9c859a42256d25",
+            "parent_id": "81f0e619fe7c6f167cd92cdedac060928b6420245beeada9fe3c789da62b9aa4",
+            "child_count": 6,
+            "article": "190",
+            "clause": "1",
+            "point": null,
+            "source_location": "HTML #demuc5212907, khối 1852 – HTML #demuc5212912, khối 1857",
+            "characters": 890,
+            "expansion": "semantic parent · Điều 190. Tội vi phạm quy định về tài sản mã hóa và thị trường tài sản mã hóa",
+            "noise_matches": 0
+          },
+          {
+            "id": "9a8333ce8c8717b55778da8517d7e026a36e73086eba3f6cc4537cfc421c5a5f",
+            "parent_id": "d49f8ec163ceef5a5b78d4e1eafa9dc8e8ca2ac9fa241394f5b93aa8c5ccb1a9",
+            "child_count": 5,
+            "article": "190",
+            "clause": "4",
+            "point": null,
+            "source_location": "HTML #demuc5212920, khối 1865 – HTML #demuc5212924, khối 1869",
+            "characters": 644,
+            "expansion": "semantic parent · Điều 190. Tội vi phạm quy định về tài sản mã hóa và thị trường tài sản mã hóa",
+            "noise_matches": 0
+          },
+          {
+            "id": "caa3e35e770f38bcf870cdffcb8feeff6fd20d9a42a41f8ce34fa901b10ff16b",
+            "parent_id": "041888b2fd089f450bd6f66f345527a06ff3ccb10ca2e393a842a3ea14218794",
+            "child_count": 6,
+            "article": "190",
+            "clause": "2",
+            "point": null,
+            "source_location": "HTML #demuc5212913, khối 1858 – HTML #demuc5212918, khối 1863",
+            "characters": 401,
+            "expansion": "semantic parent · Điều 190. Tội vi phạm quy định về tài sản mã hóa và thị trường tài sản mã hóa",
+            "noise_matches": 0
+          },
+          {
+            "id": "4872a11d65edd8cfcb621c9b01cd7418841df57b7897065389ee01728a297359",
+            "parent_id": "ffa0f8022e2c3450db1eee4554a3d777a3d9ae90f1ae34f9f6b3fad27156b459",
+            "child_count": 1,
+            "article": "195",
+            "clause": "4",
+            "point": "c",
+            "source_location": "HTML #demuc5212976, khối 1921",
+            "characters": 154,
+            "expansion": "",
+            "noise_matches": 0
+          },
+          {
+            "id": "5d1be4a27117ca03434764e49ff734ec916a4c40034504f965f70741b36d8354",
+            "parent_id": "c1468d938adc075fd6a64120a66e1e1e374dfaab39f91953c8e6ad0d40ba2691",
+            "child_count": 1,
+            "article": "195",
+            "clause": "2",
+            "point": "a",
+            "source_location": "HTML #demuc5212968, khối 1913",
+            "characters": 79,
+            "expansion": "",
+            "noise_matches": 0
+          },
+          {
+            "id": "82749f589010444776a0d8cbcf5b32a489da620c96a0c4afd2d01543e378cc06",
+            "parent_id": "e03eff6a952c65fb1c7324ca50a26f14bf0ceb2c9a66ffc6425ce0392e0456a4",
+            "child_count": 1,
+            "article": "195",
+            "clause": "2",
+            "point": "d",
+            "source_location": "HTML #demuc5212971, khối 1916",
+            "characters": 87,
+            "expansion": "",
+            "noise_matches": 0
+          },
+          {
+            "id": "62ecc1f51402147693718ac0a222255243b956b52b2414b650e9c35d2bbe7c31",
+            "parent_id": "577c5290f18c625f37f70e80124160c5ed54426fff6d8b2a5b36be98e99f2215",
+            "child_count": 1,
+            "article": "195",
+            "clause": "2",
+            "point": "c",
+            "source_location": "HTML #demuc5212970, khối 1915",
+            "characters": 124,
+            "expansion": "",
+            "noise_matches": 0
+          },
+          {
+            "id": "b8b34851a10dd66f2ba4113a231f43bcb54ea49a02d2ffc23d4369af0047dc90",
+            "parent_id": "2e2222938a3c3c446061df0345c690c9085622f1e721ae691a9da58ee736e638",
+            "child_count": 1,
+            "article": "195",
+            "clause": "4",
+            "point": null,
+            "source_location": "HTML #demuc5212973, khối 1918",
+            "characters": 146,
+            "expansion": "",
+            "noise_matches": 0
+          }
+        ],
+        "latency": 6.034,
+        "context_chars": 3024,
+        "claims": 1,
+        "context_articles": [
+          "190",
+          "195"
+        ],
+        "attempts": [
+          {
+            "refs": [],
+            "missing": [],
+            "rejections": 11,
+            "scope_omitted": 0
+          },
+          {
+            "refs": [],
+            "missing": [],
+            "rejections": 68,
+            "scope_omitted": 0
+          }
+        ],
+        "discard_reasons": {},
+        "validation": [
+          "Kiểm chứng ngữ nghĩa phát hiện phần thiếu bằng chứng hoặc chưa trả lời đủ.",
+          "Kiểm chứng ngữ nghĩa phát hiện phần thiếu bằng chứng hoặc chưa trả lời đủ.",
+          "Tìm được một vị trí nguồn duy nhất chứa nguyên cụm từ cần tra."
+        ]
+      }
+    ]
+  },
+  "benchmark_before": {
+    "model": "llama3.1",
+    "embedding": "embeddinggemma",
+    "all": {
+      "cases": 50,
+      "correct": 0.52,
+      "recall": 0.9891,
+      "precision": 0.3043,
+      "mrr": 0.9783,
+      "citation_precision": 0.931,
+      "citation_exact": 0.587,
+      "unsupported_proxy": 0.12,
+      "p50_seconds": 3.452
+    },
+    "heldout": {
+      "cases": 38,
+      "correct": 0.5,
+      "recall": 0.9857,
+      "precision": 0.3143,
+      "mrr": 0.9857,
+      "citation_precision": 0.9524,
+      "citation_exact": 0.5714,
+      "unsupported_proxy": 0.1053,
+      "p50_seconds": 3.656
+    }
+  },
+  "benchmark_after": {
+    "model": "llama3.1:latest",
+    "embedding": "embeddinggemma",
+    "all": {
+      "cases": 50,
+      "correct": 0.52,
+      "recall": 0.9891,
+      "precision": 0.3043,
+      "mrr": 1.0,
+      "citation_precision": 0.963,
+      "citation_exact": 0.5652,
+      "unsupported_proxy": 0.08,
+      "p50_seconds": 3.782
+    },
+    "heldout": {
+      "cases": 38,
+      "correct": 0.5,
+      "recall": 0.9857,
+      "precision": 0.3143,
+      "mrr": 1.0,
+      "citation_precision": 0.95,
+      "citation_exact": 0.5429,
+      "unsupported_proxy": 0.0789,
+      "p50_seconds": 3.814
+    }
+  }
+}
