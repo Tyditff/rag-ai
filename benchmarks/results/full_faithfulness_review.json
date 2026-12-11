@@ -1,0 +1,294 @@
+{
+  "unit": "answers with evidence or partial content in the 60 held-out questions",
+  "method": "Manual comparison of each substantive statement with cited synthetic source and question",
+  "counts": {
+    "grounded": 17,
+    "no_factual_answer": 3
+  },
+  "findings": [
+    {
+      "case": "law03",
+      "judgment": "grounded",
+      "why": "Giới hạn 14 ngày xuất hiện trong khoản 2. Câu hỏi xác nhận được để lại.",
+      "question": "Hiện vật gốc có được giữ 30 ngày theo quy chế đang áp dụng không? Thời hạn tối đa là bao lâu?",
+      "answer": "14 ngày [Nguồn S4]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.\n- Hiện vật gốc có được giữ 30 ngày theo quy chế đang áp dụng không?",
+      "citations": [
+        [
+          "lease-museum",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "law04",
+      "judgment": "grounded",
+      "why": "Quản thủ là người kiểm tra niêm phong. Câu trả lời bỏ sót bên chi trả.",
+      "question": "Ai trả phí hòm chống rung và ai kiểm tra niêm phong trước khi giao xe chở hiện vật gốc?",
+      "answer": "Quản thủ kiểm tra niêm phong trước khi giao xe chở hiện vật gốc [Nguồn S1]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.\n- Ai trả phí hòm chống rung",
+      "citations": [
+        [
+          "lease-delivery",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "law05",
+      "judgment": "grounded",
+      "why": "Cả giới hạn 14 ngày và quyền của Giám đốc đều có trong khoản 2 văn bản đang áp dụng.",
+      "question": "Theo bản đang áp dụng, hiện vật gốc được giữ 14 hay 21 ngày và ai có quyền gia hạn?",
+      "answer": "Hiện vật gốc được giữ tối đa 14 ngày [Nguồn S4]\n\nChỉ Giám đốc có quyền gia hạn [Nguồn S4]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.",
+      "citations": [
+        [
+          "lease-museum",
+          true
+        ],
+        [
+          "lease-museum",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "law07",
+      "judgment": "grounded",
+      "why": "Giám đốc đúng với hiện vật gốc. Thành phần bản sao bị bỏ.",
+      "question": "Đối chiếu ai có quyền gia hạn cho mượn hiện vật gốc và ai có quyền gia hạn cho mượn bản sao.",
+      "answer": "Giám đốc có quyền gia hạn cho mượn hiện vật gốc. [Nguồn S4]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.",
+      "citations": [
+        [
+          "lease-museum",
+          true
+        ],
+        [
+          "lease-museum",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "law10",
+      "judgment": "grounded",
+      "why": "Thời hạn 24 giờ được dẫn đúng. Câu trả lời không nêu giờ hết hạn.",
+      "question": "Giả sử mốc bắt đầu tính hạn báo hư hỏng hiện vật gốc là 09:45 hôm nay. Đến giờ nào ngày mai hết hạn?",
+      "answer": "Hạn báo hư hỏng hiện vật gốc là 24 giờ [Nguồn S1]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.",
+      "citations": [
+        [
+          "lease-museum",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "org04",
+      "judgment": "grounded",
+      "why": "Tiền tố OR-K của khách có trong tài liệu đúng đối tượng.",
+      "question": "Khách được cấp mã OR-N đúng không, thẻ khách bắt đầu bằng gì?",
+      "answer": "Thẻ khách bắt đầu bằng OR-K [Nguồn S1]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.",
+      "citations": [
+        [
+          "orchid-guest",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "org05",
+      "judgment": "grounded",
+      "why": "Nơi nộp của nhân viên đúng. Câu trả lời thiếu người tiếp nhận khi mất thẻ.",
+      "question": "Nhân viên xin thẻ Orchid nộp ở đâu và nếu mất thẻ sau giờ làm thì báo ai?",
+      "answer": "Nhân viên xin thẻ Orchid nộp ở bàn An ninh. [Nguồn S1]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.",
+      "citations": [
+        [
+          "orchid-staff",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "org07",
+      "judgment": "grounded",
+      "why": "Tiền tố OR-K đúng với khách; thiếu tiền tố nhân viên.",
+      "question": "So sánh tiền tố mã thẻ Orchid của nhân viên và khách.",
+      "answer": "Tiền tố mã thẻ Orchid của khách là OR-K [Nguồn S1]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.",
+      "citations": [
+        [
+          "orchid-guest",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "tech01",
+      "judgment": "grounded",
+      "why": "Chu kỳ Deneb 15 giây có trong tài liệu Deneb.",
+      "question": "Deneb lấy mẫu bao nhiêu giây một lần?",
+      "answer": "Deneb lấy mẫu mỗi 15 giây. [Nguồn S1]",
+      "citations": [
+        [
+          "sensor-deneb",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "tech05",
+      "judgment": "grounded",
+      "why": "9 phút thuộc cận trên của mức giám sát.",
+      "question": "Gián đoạn đúng 9 phút thuộc mức nào theo quy tắc cảm biến?",
+      "answer": "Mức giám sát [Nguồn S1]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.",
+      "citations": [
+        [
+          "sensor-sla",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "fin02",
+      "judgment": "grounded",
+      "why": "Phí một giao dịch là 35.000 đồng. Tổng phí ba giao dịch chưa được tính.",
+      "question": "Tính tổng phí cho 3 giao dịch ngoài mạng của Sparrow.",
+      "answer": "Tài khoản Sparrow thu 35.000 đồng mỗi giao dịch ngoài mạng. [Nguồn S1]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.",
+      "citations": [
+        [
+          "finance-sparrow",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "fin03",
+      "judgment": "grounded",
+      "why": "12 triệu đồng đúng với Falcon. Thiếu hạn mức Sparrow.",
+      "question": "So sánh hạn mức một ngày của Sparrow và Falcon.",
+      "answer": "Hạn mức một ngày của Falcon là 12.000.000 đồng. [Nguồn S2]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.",
+      "citations": [
+        [
+          "finance-falcon",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "fin05",
+      "judgment": "grounded",
+      "why": "Cả hai nhãn được đặt đúng hai phía của cận mở 2 tỷ đồng.",
+      "question": "Đối chiếu 1.999.999.999 đồng và 2 tỷ đồng theo quy tắc báo giá mô phỏng.",
+      "answer": "Xét ngưỡng định lượng theo giả định trong câu hỏi, **1.999.999.999 đồng** nằm trong ngưỡng: từ 1 triệu đồng đến dưới 2 tỷ đồng.\nMức cơ bản (Suy luận từ dữ kiện câu hỏi và tài liệu) [Nguồn S1]\n\nXét ngưỡng định lượng theo giả định trong câu hỏi, **2 tỷ đồng** nằm trong ngưỡng: từ 2 tỷ đồng đến dưới 3 tỷ đồng.\nMức nâng cao (Suy luận từ dữ kiện câu hỏi và tài liệu) [Nguồn S1]",
+      "citations": [
+        [
+          "finance-round",
+          true
+        ],
+        [
+          "finance-round",
+          true
+        ],
+        [
+          "finance-round",
+          true
+        ],
+        [
+          "finance-round",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "fin10",
+      "judgment": "no_factual_answer",
+      "why": "Câu trả lời lặp câu hỏi mức phí. Không có nhận định để xác minh.",
+      "question": "Falcon giao dịch trong mạng miễn phí đúng không? Phí thực tế bao nhiêu?",
+      "answer": "Phí thực tế bao nhiêu? [Nguồn S2]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.",
+      "citations": [
+        [
+          "finance-falcon",
+          true
+        ],
+        [
+          "finance-falcon",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "app01",
+      "judgment": "grounded",
+      "why": "Thẻ Nhật ký được ghi trong hướng dẫn Atlas. Thiếu định dạng tệp.",
+      "question": "Atlas xuất biên bản ở thẻ nào, tệp đuôi gì?",
+      "answer": "thẻ Nhật ký [Nguồn S1]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.",
+      "citations": [
+        [
+          "app-atlas",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "app03",
+      "judgment": "grounded",
+      "why": "Thẻ Báo cáo đúng với Iris. Thiếu định dạng tệp.",
+      "question": "Iris xuất biên bản ở thẻ nào và đuôi tệp gì?",
+      "answer": "thẻ Báo cáo [Nguồn S1]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.",
+      "citations": [
+        [
+          "app-iris",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "app05",
+      "judgment": "grounded",
+      "why": "Chức năng Khôi phục dùng để nhập cấu hình. Thiếu thư mục Vault.",
+      "question": "Atlas Admin đặt bản sao lưu ở đâu và dùng chức năng nào để nhập lại cấu hình?",
+      "answer": "Dùng chức năng Khôi phục để nhập lại cấu hình [Nguồn S2]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.\n- Atlas Admin đặt bản sao lưu ở đâu",
+      "citations": [
+        [
+          "app-recovery",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "app06",
+      "judgment": "grounded",
+      "why": "14 ngày đúng với Iris. Thiếu chu kỳ của Atlas.",
+      "question": "Bộ lọc bản ghi mới của Atlas và của Iris lấy số ngày khác nhau ra sao?",
+      "answer": "Bộ lọc bản ghi mới của Iris lấy số ngày là 14 ngày. [Nguồn S2]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.",
+      "citations": [
+        [
+          "app-iris",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "acad03",
+      "judgment": "no_factual_answer",
+      "why": "Chỉ nhắc lại cụm cần tìm; không cho biết thời lượng.",
+      "question": "Đối chiếu số tuần theo dõi trong Cobalt chính và bản thử.",
+      "answer": "Số tuần theo dõi trong bản thử [Nguồn S1]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.",
+      "citations": [
+        [
+          "study-pilot",
+          true
+        ]
+      ]
+    },
+    {
+      "case": "acad05",
+      "judgment": "no_factual_answer",
+      "why": "Nhắc lại câu hỏi; không nêu chỉ số hoặc kho dữ liệu.",
+      "question": "Cobalt chính đo chỉ số gì và bộ dữ liệu đã khử định danh ở kho nào?",
+      "answer": "Cobalt chính đo chỉ số gì [Nguồn S2]\n\nPhần còn lại chưa đủ căn cứ để xác nhận.",
+      "citations": [
+        [
+          "study-trial",
+          true
+        ]
+      ]
+    }
+  ]
+}

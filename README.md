@@ -1,14 +1,14 @@
-# Local Document RAG
+# RAG AI
 
-A Streamlit app for Vietnamese and English Q&A over internal documents, webpages, and pasted text. Models and the knowledge base run locally. Network access is used for webpage downloads and initial setup.
+A local Streamlit app for Vietnamese and English Q&A over documents, webpages, and pasted text. It combines hybrid retrieval, source citations, and answer verification through Ollama. Models and the knowledge base run locally. Network access is used for webpage downloads and initial setup.
 
 ## Run locally
 
-Use Python 3.11+ and a running [Ollama](https://ollama.com/download) installation. Run the commands from `rag_tutorials/llama3.1_local_rag` in your checkout.
+Use Python 3.11+ and a running [Ollama](https://ollama.com/download) installation. Run the commands from the repository root, where `requirements.txt` and `rag/` are located. [Vietnamese setup guide for Windows](docs/HUONG_DAN_CHAY.md)
 
 ```bash
-ollama pull llama3.1
-ollama pull embeddinggemma
+ollama pull llama3.1:latest
+ollama pull embeddinggemma:latest
 python -m venv .venv
 ```
 
@@ -16,8 +16,10 @@ Activate the environment with `.\.venv\Scripts\Activate.ps1` in Windows PowerShe
 
 ```bash
 python -m pip install -r requirements.txt
-python -m streamlit run llama3.1_local_rag.py --server.address 127.0.0.1
+python -m streamlit run rag/app.py --server.address 127.0.0.1
 ```
+
+Open [http://127.0.0.1:8501](http://127.0.0.1:8501).
 
 ## Try the demo
 
@@ -37,7 +39,7 @@ After upgrading an open session, click **Lập chỉ mục lại** to fetch the 
 3. Ask a question and expand **Nguồn S…** to see the quotation, original passage, and location. Use **Lọc nguồn** for document, chapter, or article filters.
 4. Enable **Debug Mode** for retrieval scores, context, token usage, and verification. Choose a second model and retrieval configuration in the sidebar to run a comparison.
 
-The parsed documents are stored in `.rag_data/knowledge.sqlite3` next to the app. Set `LOCAL_RAG_DB` to use a different local path. Embeddings and chat history live in the Streamlit session. TXT and Markdown support UTF-8 and BOM-marked UTF-16. Apply OCR to image-only PDFs before uploading.
+The parsed documents are stored in `.rag_data/knowledge.sqlite3` at the repository root. Set `LOCAL_RAG_DB` to use a different local path. Embeddings and chat history live in the Streamlit session. TXT and Markdown support UTF-8 and BOM-marked UTF-16. Apply OCR to image-only PDFs before uploading.
 
 The app selects EmbeddingGemma when it is installed. Choose BGE-M3 in the sidebar after running `ollama pull bge-m3`, then rebuild the index for the selected embedding model.
 
@@ -53,22 +55,35 @@ To use the local BGE reranker, install `requirements-reranker.txt`. Download `on
 
 Run this app locally. Webpages rendered entirely by JavaScript or requiring a login may yield little or no readable text.
 
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `rag/` | Streamlit entry point and RAG pipeline |
+| `benchmarks/` | Benchmark datasets, runners, and scoring |
+| [`benchmarks/results/`](benchmarks/results/README.md) | Archived measurements, including failed and partial answers |
+| `docs/` | Setup, architecture, audit, and benchmark reports |
+| `tests/` | Unit and Streamlit/Ollama integration tests |
+| `.rag_data/` | Local database, model files, new benchmark runs, and debug traces |
+
 ## Run checks and benchmark
 
 ```bash
-python -m unittest discover -s . -p test_rag.py
-python benchmark_rag.py --config B
-python benchmark_rag.py --config F --split heldout
-python benchmark_summary.py
-python benchmark_semantic.py --embedding embeddinggemma:latest --answers 6 --output semantic-gemma.json
-python benchmark_semantic.py --embedding bge-m3:latest --bge-reranker --answers 6 --output semantic-bge.json
-python rag_eval.py --profile retrieval --revision local --output .rag_data/retrieval.jsonl
-python rag_eval.py --profile answer --revision local --output .rag_data/answers.jsonl
-python rag_ablation.py --legal-html .rag_data/article-regression-source.html --output .rag_data/ablation.json
+python -m unittest discover -s tests -p test_rag.py
+python -m benchmarks.benchmark_rag --config B
+python -m benchmarks.benchmark_rag --config F --split heldout
+python -m benchmarks.benchmark_summary
+python -m benchmarks.benchmark_semantic --embedding embeddinggemma:latest --answers 6 --output .rag_data/benchmarks/semantic-gemma.json
+python -m benchmarks.rag_eval --profile retrieval --embedding embeddinggemma:latest --revision local --output .rag_data/benchmarks/retrieval.jsonl
+python -m benchmarks.rag_eval --profile answer --revision local --output .rag_data/benchmarks/answers.jsonl
 ```
 
-The [semantic retrieval report](SEMANTIC_RETRIEVAL_REPORT.md) includes Top 50 traces and local model ablations. The [audit](RAG_AUDIT.md), [architecture](RAG_ARCHITECTURE.md), [prior benchmark](BENCHMARK_REPORT.md), and [changelog](CHANGELOG.md) document the rest of the pipeline.
+Set `RAG_RUN_INTEGRATION=1` to include the two integration tests with Ollama running. The summary runner reads the archived A–F data by default. To summarize a new run, pass `--input .rag_data/benchmarks/BENCHMARK_RESULTS.jsonl`.
 
-The current 110-question evaluation uses the old questions for development and a new 60-question held-out set from six synthetic domains. The A–G replay uses the supplied public legal HTML snapshot and a reconstructed incident fixture. The replay documentation identifies the original stage failures and links to the local traces. [Root cause analysis](ROOT_CAUSE_ANALYSIS.md)
+The 110-question evaluation includes a 60-question held-out set from six synthetic domains. See the [benchmark report](docs/BENCHMARK_REPORT.md), [semantic retrieval report](docs/SEMANTIC_RETRIEVAL_REPORT.md), and [A–G replay instructions](docs/ROOT_CAUSE_ANALYSIS.md#tái-chạy) for the data and its limitations.
 
-Based on the Llama 3.1 Local RAG tutorial from [Awesome LLM Apps](https://github.com/Shubhamsaboo/awesome-llm-apps/tree/main/rag_tutorials/llama3.1_local_rag).
+For implementation and maintenance details, see the [architecture](docs/RAG_ARCHITECTURE.md), [audit](docs/RAG_AUDIT.md), and [changelog](docs/CHANGELOG.md).
+
+## License and attribution
+
+Distributed under [Apache License 2.0](LICENSE). Adapted from the Llama 3.1 Local RAG tutorial by Shubham Saboo and the Awesome LLM Apps contributors. [Attribution](NOTICE) · [Upstream tutorial](https://github.com/Shubhamsaboo/awesome-llm-apps/tree/main/rag_tutorials/llama3.1_local_rag)

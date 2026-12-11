@@ -1,0 +1,87 @@
+{
+  "embeddinggemma:latest/full": {
+    "index_seconds": 0.839,
+    "peak_mib": {
+      "python_rss_mib": 77.6,
+      "system_ram_used_mib": 15293.7,
+      "gpu_vram_used_mib": 7321
+    },
+    "all": {
+      "answer_correctness": 0.1,
+      "answer_completeness": 0.15789,
+      "false_refusal": 0.63158,
+      "fallback": 0,
+      "recall_at_10": 1.0,
+      "precision_at_10": 0.12105,
+      "mrr_at_10": 0.95789,
+      "ndcg_at_10": 0.96773,
+      "evidence_coverage": 0.97368,
+      "faithfulness_proxy": 0.71429,
+      "citation_accuracy_proxy": 0.92857,
+      "hallucination_proxy": 0.28571,
+      "correct_abstention": 1,
+      "denominators": {
+        "answer_correctness": 20,
+        "answer_completeness": 19,
+        "false_refusal": 19,
+        "fallback": 20,
+        "recall_at_10": 19,
+        "precision_at_10": 19,
+        "mrr_at_10": 19,
+        "ndcg_at_10": 19,
+        "evidence_coverage": 19,
+        "faithfulness_proxy": 7,
+        "citation_accuracy_proxy": 7,
+        "hallucination_proxy": 7,
+        "correct_abstention": 1
+      },
+      "p50_seconds": 9.0607,
+      "p95_seconds": 17.2705,
+      "mean_input_tokens": 2588.1,
+      "mean_output_tokens": 353.9,
+      "rows": 20,
+      "errors": 0
+    },
+    "dev": {
+      "denominators": {},
+      "rows": 0,
+      "errors": 0
+    },
+    "heldout": {
+      "answer_correctness": 0.1,
+      "answer_completeness": 0.15789,
+      "false_refusal": 0.63158,
+      "fallback": 0,
+      "recall_at_10": 1.0,
+      "precision_at_10": 0.12105,
+      "mrr_at_10": 0.95789,
+      "ndcg_at_10": 0.96773,
+      "evidence_coverage": 0.97368,
+      "faithfulness_proxy": 0.71429,
+      "citation_accuracy_proxy": 0.92857,
+      "hallucination_proxy": 0.28571,
+      "correct_abstention": 1,
+      "denominators": {
+        "answer_correctness": 20,
+        "answer_completeness": 19,
+        "false_refusal": 19,
+        "fallback": 20,
+        "recall_at_10": 19,
+        "precision_at_10": 19,
+        "mrr_at_10": 19,
+        "ndcg_at_10": 19,
+        "evidence_coverage": 19,
+        "faithfulness_proxy": 7,
+        "citation_accuracy_proxy": 7,
+        "hallucination_proxy": 7,
+        "correct_abstention": 1
+      },
+      "p50_seconds": 9.0607,
+      "p95_seconds": 17.2705,
+      "mean_input_tokens": 2588.1,
+      "mean_output_tokens": 353.9,
+      "rows": 20,
+      "errors": 0
+    }
+  }
+}

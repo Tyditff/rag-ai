@@ -1,0 +1,13 @@
+RAG AI
+
+This project adapts the Llama 3.1 Local RAG tutorial from Awesome LLM Apps,
+maintained by Shubham Saboo and contributors.
+
+Upstream: https://github.com/Shubhamsaboo/awesome-llm-apps
+Tutorial: https://github.com/Shubhamsaboo/awesome-llm-apps/tree/main/rag_tutorials/llama3.1_local_rag
+
+The local app adds document ingestion, hybrid retrieval, citation verification,
+and evaluation tools. The original retrieval and generation flow is also
+represented by a benchmark baseline. See LICENSE for the Apache License 2.0.
+
+Models and datasets obtained from third parties are subject to their own terms.

@@ -1,0 +1,47 @@
+{
+  "bge-m3:latest/rerank": {
+    "index_seconds": 0.937,
+    "peak_mib": {
+      "python_rss_mib": 928.9,
+      "system_ram_used_mib": 15534.4,
+      "gpu_vram_used_mib": 7681
+    },
+    "all": {
+      "recall_at_10": 1.0,
+      "precision_at_10": 0.12222,
+      "mrr_at_10": 0.9784,
+      "ndcg_at_10": 0.98209,
+      "denominators": {
+        "recall_at_10": 54,
+        "precision_at_10": 54,
+        "mrr_at_10": 54,
+        "ndcg_at_10": 54
+      },
+      "p50_seconds": 1.0949,
+      "p95_seconds": 1.419,
+      "rows": 60,
+      "errors": 0
+    },
+    "dev": {
+      "denominators": {},
+      "rows": 0,
+      "errors": 0
+    },
+    "heldout": {
+      "recall_at_10": 1.0,
+      "precision_at_10": 0.12222,
+      "mrr_at_10": 0.9784,
+      "ndcg_at_10": 0.98209,
+      "denominators": {
+        "recall_at_10": 54,
+        "precision_at_10": 54,
+        "mrr_at_10": 54,
+        "ndcg_at_10": 54
+      },
+      "p50_seconds": 1.0949,
+      "p95_seconds": 1.419,
+      "rows": 60,
+      "errors": 0
+    }
+  }
+}
